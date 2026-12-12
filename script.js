@@ -1772,6 +1772,27 @@
       loadSettings();
       loadOverview();
     });
+
+    $("connect-local-backend-btn").addEventListener("click", () => {
+      const localUrl = "http://127.0.0.1:8000";
+      $("api-base-input").value = localUrl;
+      state.apiBase = localUrl;
+      state.staticMode = false;
+      localStorage.setItem("cybersentinel_api_base", localUrl);
+      hideAlert();
+      loadSettings();
+      loadOverview();
+    });
+
+    $("use-static-mode-btn").addEventListener("click", () => {
+      localStorage.removeItem("cybersentinel_api_base");
+      state.apiBase = DEFAULT_API_BASE;
+      state.staticMode = true;
+      $("api-base-input").value = DEFAULT_API_BASE;
+      hideAlert();
+      loadSettings();
+      loadOverview();
+    });
   }
 
   document.addEventListener("DOMContentLoaded", () => {
