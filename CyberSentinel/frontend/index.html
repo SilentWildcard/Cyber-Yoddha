@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CYBERSENTINEL — Autonomous Cyber Threat Intelligence Agent</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://unpkg.com/lucide@latest" defer></script>
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <div class="soc-shell">
+    <!-- Left Command Sidebar -->
+    <aside class="sidebar" aria-label="Primary Navigation">
+      <div class="brand-block">
+        <div class="brand-emblem" aria-hidden="true">
+          <i data-lucide="shield-alert"></i>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">CYBERSENTINEL</span>
+          <span class="brand-sub">CYBERYODDHA // SOC AGENT</span>
+        </div>
+      </div>
+
+      <nav class="nav-menu" id="sidebar-nav">
+        <button class="nav-item active" data-section="overview" type="button">
+          <i data-lucide="layout-dashboard"></i>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" data-section="new-investigation" type="button">
+          <i data-lucide="radar"></i>
+          <span>New Investigation</span>
+        </button>
+        <button class="nav-item" data-section="threat-intel" type="button">
+          <i data-lucide="globe-lock"></i>
+          <span>Threat Intelligence</span>
+        </button>
+        <button class="nav-item" data-section="vulnerability-intel" type="button">
+          <i data-lucide="bug"></i>
+          <span>Vulnerability Intelligence</span>
+        </button>
+        <button class="nav-item" data-section="history" type="button">
+          <i data-lucide="history"></i>
+          <span>Investigation History</span>
+        </button>
+        <button class="nav-item" data-section="reports" type="button">
+          <i data-lucide="file-text"></i>
+          <span>Reports</span>
+        </button>
+        <button class="nav-item" data-section="settings" type="button">
+          <i data-lucide="sliders-horizontal"></i>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="passive-pill">
+          <i data-lucide="lock"></i>
+          <div>
+            <strong>Passive OSINT Only</strong>
+            <span>No intrusive probing or scanning</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Operations Workspace -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-title-group">
+          <h1 class="topbar-title" id="view-title">Command Overview</h1>
+          <p class="topbar-tagline">THE AUTONOMOUS CYBER THREAT INTELLIGENCE AGENT</p>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="mode-badge mode-demo" id="global-mode-badge" role="status" aria-live="polite">
+            <span class="pulse-dot"></span>
+            <span id="global-mode-text">CHECKING MODE...</span>
+          </div>
+          <button class="btn btn-secondary btn-sm" id="quick-demo-btn" type="button">
+            <i data-lucide="play"></i>
+            <span>Run Demo Investigation</span>
+          </button>
+          <button class="btn btn-primary btn-sm" id="quick-new-btn" type="button">
+            <i data-lucide="plus"></i>
+            <span>New Investigation</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Global Error / Status Toast -->
+      <div class="alert-banner hidden" id="global-alert" role="alert">
+        <div class="alert-content">
+          <i data-lucide="alert-triangle"></i>
+          <span id="global-alert-text"></span>
+        </div>
+        <button class="icon-btn" id="close-alert-btn" type="button" aria-label="Dismiss alert">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <main class="content-area">
+        <!-- SECTION: OVERVIEW -->
+        <section class="view-section active" id="section-overview" aria-labelledby="view-title">
+          <div class="kpi-grid">
+            <article class="kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-label">Total Investigations</span>
+                <span class="kpi-icon cyan"><i data-lucide="scan-search"></i></span>
+              </div>
+              <div class="kpi-value" id="kpi-total">0</div>
+              <div class="kpi-meta">Persisted in local SQLite store</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-label">Threats Identified</span>
+                <span class="kpi-icon amber"><i data-lucide="shield-alert"></i></span>
+              </div>
+              <div class="kpi-value" id="kpi-threats">0</div>
+              <div class="kpi-meta">Investigations with findings or risk &ge; 25</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-label">High-Risk Findings</span>
+                <span class="kpi-icon red"><i data-lucide="flame"></i></span>
+              </div>
+              <div class="kpi-value" id="kpi-high-risk">0</div>
+              <div class="kpi-meta">Classified HIGH (50-74) or CRITICAL (75-100)</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-label">Sources Analyzed</span>
+                <span class="kpi-icon blue"><i data-lucide="database"></i></span>
+              </div>
+              <div class="kpi-value" id="kpi-sources">0</div>
+              <div class="kpi-meta">Total security source adapter checks</div>
+            </article>
+          </div>
+
+          <div class="overview-grid">
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Threat Severity Distribution</h2>
+                  <p class="panel-sub">Calculated strictly from stored investigation records</p>
+                </div>
+                <span class="chip mono" id="dist-total-chip">0 records</span>
+              </div>
+              <div class="severity-stacked-bar" id="severity-stacked-bar" aria-label="Severity distribution bar"></div>
+              <div class="severity-bars" id="severity-bars"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Recent Investigation Activity</h2>
+                  <p class="panel-sub">Select an entry to inspect findings and risk breakdown</p>
+                </div>
+                <button class="btn btn-ghost btn-sm" id="overview-view-all-btn" type="button">View All</button>
+              </div>
+              <div class="activity-list" id="recent-activity-list"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- SECTION: NEW INVESTIGATION -->
+        <section class="view-section" id="section-new-investigation">
+          <div class="investigation-layout">
+            <section class="panel investigation-form-panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Autonomous Passive Investigation</h2>
+                  <p class="panel-sub">Submit a Domain, CVE Identifier, IP Address, or URL for multi-source correlation</p>
+                </div>
+                <span class="chip chip-cyan">Passive Mode</span>
+              </div>
+
+              <form id="investigation-form" novalidate>
+                <div class="form-row">
+                  <div class="form-group grow">
+                    <label for="indicator-input">Target Indicator</label>
+                    <input
+                      type="text"
+                      id="indicator-input"
+                      name="indicator"
+                      placeholder="e.g. CVE-2024-3400, cdn-auth-sync.example, 198.51.100.42, or https://..."
+                      autocomplete="off"
+                      required
+                    />
+                    <span class="field-hint" id="indicator-validation-msg">
+                      Supports Domain, CVE-YYYY-NNNN+, IPv4/IPv6, or http(s) URL.
+                    </span>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="indicator-type-select">Indicator Type</label>
+                    <select id="indicator-type-select" name="indicator_type">
+                      <option value="">Auto-Detect</option>
+                      <option value="cve">CVE Identifier</option>
+                      <option value="domain">Domain Name</option>
+                      <option value="ip">IP Address</option>
+                      <option value="url">URL</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="analyst-notes-input">Analyst Context / Case Notes (Optional)</label>
+                  <input
+                    type="text"
+                    id="analyst-notes-input"
+                    name="analyst_notes"
+                    placeholder="e.g. Observed in perimeter DNS alert or SOC ticket #4821"
+                    maxlength="1000"
+                  />
+                </div>
+
+                <div class="form-actions">
+                  <button class="btn btn-primary" id="start-investigation-btn" type="submit">
+                    <i data-lucide="radar"></i>
+                    <span>Launch Investigation</span>
+                  </button>
+
+                  <div class="demo-presets">
+                    <span class="preset-label">Demo Presets:</span>
+                    <button class="btn btn-ghost btn-xs demo-preset-btn" data-preset="cve" type="button">CVE-2024-3400</button>
+                    <button class="btn btn-ghost btn-xs demo-preset-btn" data-preset="domain" type="button">Suspicious Domain</button>
+                    <button class="btn btn-ghost btn-xs demo-preset-btn" data-preset="ip" type="button">Suspicious IP</button>
+                    <button class="btn btn-ghost btn-xs demo-preset-btn" data-preset="url" type="button">Malicious URL</button>
+                  </div>
+                </div>
+              </form>
+
+              <!-- Workflow Pipeline Progress (shown during execution) -->
+              <div class="workflow-loader hidden" id="investigation-loader" aria-live="polite">
+                <div class="loader-header">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <div>
+                    <strong>Executing Autonomous Investigation Pipeline</strong>
+                    <p id="loader-step-text">Validating indicator &amp; forming passive research queries...</p>
+                  </div>
+                </div>
+                <div class="pipeline-steps" id="pipeline-steps">
+                  <div class="p-step">1. Identify Indicator</div>
+                  <div class="p-step">2. Form Research Queries</div>
+                  <div class="p-step">3. Query Security Sources</div>
+                  <div class="p-step">4. Correlate &amp; Deduplicate</div>
+                  <div class="p-step">5. Compute Risk &amp; Report</div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Dynamic Investigation Result Workspace -->
+            <div id="investigation-result-container" class="hidden">
+              <div class="result-banner panel" id="result-mode-banner"></div>
+
+              <div class="result-top-grid">
+                <!-- Risk Assessment Card -->
+                <section class="panel risk-panel">
+                  <div class="panel-header">
+                    <div>
+                      <h2>Transparent Risk Assessment</h2>
+                      <p class="panel-sub" id="result-indicator-subtitle"></p>
+                    </div>
+                    <span class="severity-badge" id="result-risk-badge">LOW</span>
+                  </div>
+
+                  <div class="risk-hero">
+                    <div class="gauge-wrap">
+                      <svg viewBox="0 0 120 120" class="risk-gauge" aria-hidden="true">
+                        <circle class="gauge-track" cx="60" cy="60" r="50"></circle>
+                        <circle class="gauge-fill" id="risk-gauge-fill" cx="60" cy="60" r="50"></circle>
+                      </svg>
+                      <div class="gauge-center">
+                        <span class="gauge-score" id="result-risk-score">0</span>
+                        <span class="gauge-max">/100</span>
+                      </div>
+                    </div>
+
+                    <div class="risk-summary-col">
+                      <p class="risk-explanation" id="result-risk-explanation"></p>
+                      <div class="claim-tally-row">
+                        <span class="tally-pill confirmed"><strong id="tally-confirmed">0</strong> Confirmed Facts</span>
+                        <span class="tally-pill reported"><strong id="tally-reported">0</strong> Reported Claims</span>
+                        <span class="tally-pill unverified"><strong id="tally-unverified">0</strong> Unverified</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="breakdown-list" id="result-risk-breakdown"></div>
+                  <div class="gaps-box" id="result-evidence-gaps"></div>
+                </section>
+
+                <!-- Queries, Sources Checked & Actions -->
+                <section class="panel meta-panel">
+                  <div class="panel-header">
+                    <div>
+                      <h2>Collection Trace &amp; Sources</h2>
+                      <p class="panel-sub">Passive adapters queried &amp; report export</p>
+                    </div>
+                    <div class="btn-group">
+                      <button class="btn btn-secondary btn-xs" id="result-open-report-btn" type="button">
+                        <i data-lucide="file-text"></i>
+                        <span>Full Report</span>
+                      </button>
+                      <button class="btn btn-ghost btn-xs" id="result-export-json-btn" type="button">
+                        <i data-lucide="download"></i>
+                        <span>JSON</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="subblock">
+                    <h3>Research Queries Formed</h3>
+                    <ul class="query-list mono" id="result-queries-list"></ul>
+                  </div>
+
+                  <div class="subblock">
+                    <h3>Source Adapters Checked</h3>
+                    <div class="source-status-list" id="result-sources-list"></div>
+                  </div>
+                </section>
+              </div>
+
+              <!-- Evidence Correlation Clusters -->
+              <section class="panel">
+                <div class="panel-header">
+                  <div>
+                    <h2>Evidence Correlation &amp; Deduplication</h2>
+                    <p class="panel-sub">Repeated reports of the same incident are grouped so they do not inflate risk</p>
+                  </div>
+                </div>
+                <div class="cluster-grid" id="result-clusters-grid"></div>
+              </section>
+
+              <!-- Evidence Cards -->
+              <section class="panel">
+                <div class="panel-header">
+                  <div>
+                    <h2>Correlated Evidence Cards</h2>
+                    <p class="panel-sub">Direct source URLs, publication timestamps, claim classification, and relevance</p>
+                  </div>
+                </div>
+                <div class="evidence-grid" id="result-evidence-grid"></div>
+              </section>
+
+              <!-- Related Vulnerabilities & Defensive Recommendations -->
+              <div class="result-bottom-grid">
+                <section class="panel">
+                  <div class="panel-header">
+                    <div>
+                      <h2>Related CVEs &amp; Advisories</h2>
+                      <p class="panel-sub">Identified vulnerabilities linked to the indicator</p>
+                    </div>
+                  </div>
+                  <div id="result-vulns-list"></div>
+                </section>
+
+                <section class="panel">
+                  <div class="panel-header">
+                    <div>
+                      <h2>Defensive Recommendations</h2>
+                      <p class="panel-sub">Actionable SOC containment &amp; verification steps</p>
+                    </div>
+                  </div>
+                  <ul class="rec-list" id="result-recs-list"></ul>
+                </section>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION: THREAT INTELLIGENCE -->
+        <section class="view-section" id="section-threat-intel">
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Threat Intelligence Repository</h2>
+                <p class="panel-sub">Aggregated evidence items from stored investigations &amp; source adapter status</p>
+              </div>
+              <div class="filter-bar">
+                <input type="search" id="intel-filter-input" placeholder="Filter findings by keyword or source..." />
+                <select id="intel-claim-filter">
+                  <option value="">All Claim Types</option>
+                  <option value="CONFIRMED_FACT">Confirmed Facts</option>
+                  <option value="REPORTED_CLAIM">Reported Claims</option>
+                  <option value="UNVERIFIED_INDICATOR">Unverified</option>
+                </select>
+              </div>
+            </div>
+            <div class="adapter-strip" id="intel-adapter-strip"></div>
+            <div class="evidence-grid" id="threat-intel-grid"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: VULNERABILITY INTELLIGENCE -->
+        <section class="view-section" id="section-vulnerability-intel">
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Vulnerability &amp; CVE Intelligence</h2>
+                <p class="panel-sub">CVEs, CVSS scores, and CISA KEV flags observed in stored investigations</p>
+              </div>
+            </div>
+            <div class="vuln-table-wrap" id="vuln-intel-container"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: INVESTIGATION HISTORY -->
+        <section class="view-section" id="section-history">
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Investigation History</h2>
+                <p class="panel-sub">SQLite-persisted investigations across DEMO MODE and LIVE INTELLIGENCE MODE</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="refresh-history-btn" type="button">
+                <i data-lucide="refresh-cw"></i>
+                <span>Refresh</span>
+              </button>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table" id="history-table">
+                <thead>
+                  <tr>
+                    <th>Indicator</th>
+                    <th>Type</th>
+                    <th>Mode</th>
+                    <th>Risk Score</th>
+                    <th>Evidence</th>
+                    <th>CVEs</th>
+                    <th>Investigated At</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="history-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION: REPORTS -->
+        <section class="view-section" id="section-reports">
+          <div class="panel report-toolbar no-print">
+            <div class="report-picker">
+              <label for="report-select">Select Investigation Report:</label>
+              <select id="report-select"></select>
+            </div>
+            <div class="btn-group">
+              <button class="btn btn-secondary btn-sm" id="report-export-json-btn" type="button">
+                <i data-lucide="download"></i>
+                <span>Export JSON</span>
+              </button>
+              <button class="btn btn-primary btn-sm" id="report-print-btn" type="button">
+                <i data-lucide="printer"></i>
+                <span>Print Report</span>
+              </button>
+            </div>
+          </div>
+
+          <article class="panel report-document" id="report-document">
+            <div class="empty-state">Select an investigation to generate its 9-section threat intelligence report.</div>
+          </article>
+        </section>
+
+        <!-- SECTION: SETTINGS -->
+        <section class="view-section" id="section-settings">
+          <div class="settings-grid">
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>TinyFish API Integration Status</h2>
+                  <p class="panel-sub">Backend environment credential check (keys are never exposed to frontend)</p>
+                </div>
+                <button class="btn btn-ghost btn-sm" id="refresh-health-btn" type="button">
+                  <i data-lucide="refresh-cw"></i>
+                  <span>Re-check</span>
+                </button>
+              </div>
+              <div id="settings-tinyfish-status" class="settings-kv-list"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Connection &amp; Enabling Live Mode</h2>
+                  <p class="panel-sub">Configure backend API endpoint or enable TinyFish credentials</p>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="api-base-input">Backend REST API Base URL</label>
+                <div class="input-with-btn">
+                  <input type="url" id="api-base-input" placeholder="http://127.0.0.1:8000" />
+                  <button class="btn btn-secondary btn-sm" id="save-api-base-btn" type="button">Apply</button>
+                </div>
+                <span class="field-hint">Defaults to current origin when served by FastAPI, or http://127.0.0.1:8000 locally.</span>
+              </div>
+
+              <div class="config-instructions">
+                <h3>Activate LIVE INTELLIGENCE MODE</h3>
+                <ol>
+                  <li>Copy <code>backend/.env.example</code> to <code>backend/.env</code>.</li>
+                  <li>Set <code>TINYFISH_API_KEY=&lt;your_key&gt;</code> and verify <code>TINYFISH_BASE_URL</code> / <code>TINYFISH_RESEARCH_PATH</code>.</li>
+                  <li>Restart the FastAPI backend; the top status badge automatically transitions from <strong>DEMO MODE</strong> to <strong>LIVE INTELLIGENCE MODE</strong>.</li>
+                </ol>
+              </div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+</body>
+</html>
