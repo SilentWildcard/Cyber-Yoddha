@@ -126,17 +126,53 @@ def calculate_risk_assessment(
             breakdown=breakdown,
         )
 
+    BASELINE_CATEGORIES = {
+        "domain registration",
+        "passive dns",
+        "network allocation",
+        "web content snapshot",
+        "baseline reputation",
+    }
+
+    def _is_threat_signal(item: EvidenceItem) -> bool:
+        if item.category.lower() in BASELINE_CATEGORIES:
+            # Only treat a baseline item as a threat if it explicitly reports suspicious signals
+            return "suspicious web indicators" in item.relevance.lower()
+        blob = f"{item.title} {item.description} {item.category} {item.relevance}".lower()
+        if any(
+            k in blob
+            for k in (
+                "malicious verdict",
+                "malicious_flagged",
+                "phishing",
+                "ransomware",
+                "known exploited",
+                "active exploit",
+                "command-and-control",
+                "malware",
+                "suspicious",
+                "cve-",
+            )
+        ):
+            return True
+        return item.relevance_score >= 0.45
+
+    has_threat_signals = bool(related_vulnerabilities) or any(_is_threat_signal(e) for e in evidence)
+
     # 1. Vulnerability Severity (0..25) based on deduplicated CVEs and advisory severity
     max_cvss = max((v.cvss_score or 0.0 for v in related_vulnerabilities), default=0.0)
     if max_cvss > 0:
         vuln_raw = min(1.0, max_cvss / 10.0)
         vuln_rationale = f"Highest correlated CVSS base score is {max_cvss:.1f}/10.0 across {len(related_vulnerabilities)} CVE(s)."
-    elif any("malware" in e.category.lower() or "c2" in e.title.lower() or "phishing" in e.description.lower() for e in evidence):
+    elif any("malware" in e.category.lower() or "c2" in e.title.lower() or "phishing" in e.description.lower() or "malicious_flagged" in e.description.lower() or "malicious verdict" in e.relevance.lower() for e in evidence):
         vuln_raw = 0.6
         vuln_rationale = "No CVE assigned, but threat indicators reference active malicious infrastructure or abuse."
+    elif not has_threat_signals:
+        vuln_raw = 0.0
+        vuln_rationale = "Only baseline registration, DNS, or clean content telemetry observed; no vulnerability or abuse signals found."
     elif any(e.claim_status == EvidenceClaimStatus.UNVERIFIED_INDICATOR for e in evidence):
         vuln_raw = 0.2
-        vuln_rationale = "Only unverified or baseline contextual signals found; no confirmed CVE severity."
+        vuln_rationale = "Only unverified or contextual signals found; no confirmed CVE severity."
     else:
         vuln_raw = 0.35
         vuln_rationale = "Contextual security advisory signals present without an associated high-CVSS CVE."
@@ -149,7 +185,7 @@ def calculate_risk_assessment(
     for cluster in clusters:
         members = _cluster_representative_evidence(cluster, evidence_by_id)
         text_blob = " ".join(f"{m.title} {m.description} {m.category}".lower() for m in members)
-        if any(kw in text_blob for kw in ("kev", "known exploited", "active exploit", "in the wild", "ransomware", "command-and-control", "c2", "malware delivery")):
+        if any(kw in text_blob for kw in ("kev", "known exploited", "active exploit", "in the wild", "ransomware", "command-and-control", "c2", "malware delivery", "malicious verdict", "phishing")):
             if cluster.claim_status == EvidenceClaimStatus.CONFIRMED_FACT:
                 exploitation_clusters += 1
             elif cluster.claim_status == EvidenceClaimStatus.REPORTED_CLAIM:
@@ -169,6 +205,9 @@ def calculate_risk_assessment(
     elif unverified_exploitation_only:
         exploit_raw = 0.35
         exploit_rationale = "Only unverified claims of suspicious activity exist; requires primary corroboration."
+    elif not has_threat_signals:
+        exploit_raw = 0.0
+        exploit_rationale = "No exploitation or malicious abuse reported across checked passive intelligence sources."
     else:
         exploit_raw = 0.15
         exploit_rationale = "No confirmed in-the-wild exploitation observed in collected advisories."
@@ -181,8 +220,7 @@ def calculate_risk_assessment(
         if members:
             cluster_relevances.append(max(m.relevance_score for m in members))
     rel_raw = sum(cluster_relevances) / len(cluster_relevances) if cluster_relevances else 0.0
-    # Slight upward weighting when multiple independent clusters agree
-    if len(cluster_relevances) >= 2:
+    if len(cluster_relevances) >= 2 and has_threat_signals:
         rel_raw = min(1.0, rel_raw * 1.08)
     rel_points = round(rel_raw * 20.0, 1)
     rel_rationale = (
@@ -197,7 +235,9 @@ def calculate_risk_assessment(
         if members:
             cluster_reliabilities.append(max(m.source_reliability for m in members))
     reliability_raw = sum(cluster_reliabilities) / len(cluster_reliabilities) if cluster_reliabilities else 0.0
-    if confirmed_count == 0 and reported_count == 0 and unverified_count > 0:
+    if not has_threat_signals:
+        reliability_raw = min(reliability_raw * 0.25, 0.25)
+    elif confirmed_count == 0 and reported_count == 0 and unverified_count > 0:
         reliability_raw = min(reliability_raw, 0.45)
     reliability_points = round(reliability_raw * 15.0, 1)
     reliability_rationale = (
@@ -212,6 +252,8 @@ def calculate_risk_assessment(
         if members:
             cluster_recencies.append(max(m.recency_score for m in members))
     recency_raw = max(cluster_recencies) if cluster_recencies else 0.0
+    if not has_threat_signals:
+        recency_raw = min(recency_raw * 0.25, 0.25)
     recency_points = round(recency_raw * 15.0, 1)
     recency_rationale = "Scored from the most recent corroborated advisory or observation timestamp."
 

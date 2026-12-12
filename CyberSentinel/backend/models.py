@@ -48,12 +48,25 @@ class RiskLevel(str, Enum):
     CRITICAL = "CRITICAL"
 
 
+def _looks_like_bare_url(value: str) -> bool:
+    if "/" not in value or value.startswith(("/", "http://", "https://")):
+        return False
+    host_part = value.split("/", 1)[0].split(":", 1)[0]
+    if DOMAIN_REGEX.match(host_part):
+        return True
+    try:
+        ipaddress.ip_address(host_part)
+        return True
+    except ValueError:
+        return False
+
+
 def detect_indicator_type(raw_value: str) -> IndicatorType:
     """Detect indicator type from a validated or candidate indicator string."""
     value = raw_value.strip()
     if CVE_REGEX.match(value):
         return IndicatorType.CVE
-    if value.lower().startswith(("http://", "https://")):
+    if value.lower().startswith(("http://", "https://")) or _looks_like_bare_url(value):
         return IndicatorType.URL
     try:
         ipaddress.ip_address(value)
@@ -78,8 +91,11 @@ def validate_indicator_value(value: str, expected_type: Optional[IndicatorType] 
     if len(cleaned) > 512:
         raise ValueError("Indicator exceeds maximum allowed length (512 characters).")
 
-    detected = detect_indicator_type(cleaned)
-    target_type = expected_type or detected
+    if expected_type is None:
+        detected = detect_indicator_type(cleaned)
+        target_type = detected
+    else:
+        target_type = expected_type
 
     if target_type == IndicatorType.CVE:
         if not CVE_REGEX.match(cleaned):
@@ -94,7 +110,8 @@ def validate_indicator_value(value: str, expected_type: Optional[IndicatorType] 
         return str(ip_obj), IndicatorType.IP
 
     if target_type == IndicatorType.URL:
-        parsed = urlparse(cleaned)
+        candidate = cleaned if cleaned.lower().startswith(("http://", "https://")) else f"https://{cleaned}"
+        parsed = urlparse(candidate)
         if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
             raise ValueError("Invalid URL. Must include http:// or https:// and a valid host.")
         hostname = parsed.hostname or ""
@@ -107,9 +124,13 @@ def validate_indicator_value(value: str, expected_type: Optional[IndicatorType] 
                 is_valid_host = False
         if not is_valid_host:
             raise ValueError("URL host must be a valid domain name or IP address.")
-        return cleaned, IndicatorType.URL
+        return candidate, IndicatorType.URL
 
     if target_type == IndicatorType.DOMAIN:
+        # Also allow extracting host cleanly if user pasted https://domain.com with Domain selected
+        if cleaned.lower().startswith(("http://", "https://")):
+            parsed = urlparse(cleaned)
+            cleaned = parsed.hostname or cleaned
         normalized = cleaned.lower().rstrip(".")
         if not DOMAIN_REGEX.match(normalized):
             raise ValueError("Invalid domain name format (e.g. example.com).")

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote, urlparse
+
+import httpx
 
 from models import (
     ConfidenceLevel,
@@ -98,7 +101,7 @@ def build_research_queries(indicator: str, indicator_type: IndicatorType) -> Lis
 
 def _classify_claim_status(source_name: str, category: str, confidence: ConfidenceLevel) -> EvidenceClaimStatus:
     lower_src = f"{source_name} {category}".lower()
-    if any(k in lower_src for k in ("cisa", "nist", "nvd", "kev", "vendor advisory", "psirt", "msrc")):
+    if any(k in lower_src for k in ("cisa", "nist", "nvd", "kev", "vendor advisory", "psirt", "msrc", "rdap", "google public dns")):
         return EvidenceClaimStatus.CONFIRMED_FACT
     if confidence == ConfidenceLevel.LOW or "unverified" in lower_src:
         return EvidenceClaimStatus.UNVERIFIED_INDICATOR
@@ -501,15 +504,264 @@ def _build_demo_dataset(indicator: str, indicator_type: IndicatorType) -> Tuple[
     return [], [], recs
 
 
+async def _fetch_public_passive_intel(
+    indicator: str,
+    indicator_type: IndicatorType,
+) -> List[TinyFishFinding]:
+    """Query fast, unauthenticated passive public security & OSINT JSON endpoints."""
+    findings: List[TinyFishFinding] = []
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+        if indicator_type == IndicatorType.CVE:
+            cve_id = indicator.upper()
+            nvd_task = client.get(
+                f"https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={quote(cve_id)}"
+            )
+            kev_task = client.get(
+                "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+            )
+            nvd_resp, kev_resp = await asyncio.gather(nvd_task, kev_task, return_exceptions=True)
+
+            if isinstance(nvd_resp, httpx.Response) and nvd_resp.status_code == 200:
+                try:
+                    data = nvd_resp.json()
+                    vulns = data.get("vulnerabilities") or []
+                    if vulns:
+                        cve_obj = vulns[0].get("cve", {})
+                        descs = cve_obj.get("descriptions") or []
+                        en_desc = next((d.get("value") for d in descs if d.get("lang") == "en"), "")
+                        metrics = cve_obj.get("metrics") or {}
+                        cvss_score = None
+                        for metric_key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+                            arr = metrics.get(metric_key)
+                            if isinstance(arr, list) and arr:
+                                cvss_score = arr[0].get("cvssData", {}).get("baseScore")
+                                if cvss_score is not None:
+                                    break
+                        findings.append(
+                            TinyFishFinding(
+                                title=f"NIST NVD 2.0 Record: {cve_id}" + (f" (CVSS {cvss_score})" if cvss_score is not None else ""),
+                                description=en_desc or f"Official NVD record for {cve_id}.",
+                                source_name="NIST National Vulnerability Database",
+                                source_url=f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+                                published_at=cve_obj.get("published"),
+                                category="NVD Advisory",
+                                confidence="HIGH",
+                                relevance=f"Direct NVD API match for {cve_id}",
+                                raw_metadata={"cvss_score": cvss_score},
+                            )
+                        )
+                except Exception:
+                    pass
+
+            if isinstance(kev_resp, httpx.Response) and kev_resp.status_code == 200:
+                try:
+                    kev_data = kev_resp.json()
+                    for entry in kev_data.get("vulnerabilities", []):
+                        if str(entry.get("cveID", "")).upper() == cve_id:
+                            findings.append(
+                                TinyFishFinding(
+                                    title=f"CISA KEV Catalog: {entry.get('vulnerabilityName', cve_id)}",
+                                    description=(
+                                        f"{entry.get('shortDescription', '')} "
+                                        f"Vendor/Product: {entry.get('vendorProject', '')} {entry.get('product', '')}. "
+                                        f"Required Action: {entry.get('requiredAction', '')} (Due: {entry.get('dueDate', 'N/A')})."
+                                    ).strip(),
+                                    source_name="CISA Known Exploited Vulnerabilities Catalog",
+                                    source_url="https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+                                    published_at=entry.get("dateAdded"),
+                                    category="KEV Catalog",
+                                    confidence="HIGH",
+                                    relevance=f"Direct CISA KEV match for {cve_id}",
+                                    raw_metadata={"kev_listed": True, "ransomware": entry.get("knownRansomwareCampaignUse")},
+                                )
+                            )
+                            break
+                except Exception:
+                    pass
+            return findings
+
+        # Domain / URL / IP
+        host = urlparse(indicator).hostname if indicator_type == IndicatorType.URL else indicator
+        host = (host or indicator).lower()
+
+        if indicator_type in {IndicatorType.DOMAIN, IndicatorType.URL}:
+            rdap_url = f"https://rdap.org/domain/{quote(host)}"
+            doh_url = f"https://dns.google/resolve?name={quote(host)}&type=A"
+            urlscan_q = f'domain:{host}'
+            tasks = [
+                client.get(rdap_url),
+                client.get(doh_url),
+                client.get(f"https://urlscan.io/api/v1/search/?q={quote(urlscan_q)}&size=5"),
+            ]
+            rdap_resp, doh_resp, urlscan_resp = await asyncio.gather(*tasks, return_exceptions=True)
+
+            if isinstance(rdap_resp, httpx.Response) and rdap_resp.status_code == 200:
+                try:
+                    rdap = rdap_resp.json()
+                    events = {ev.get("eventAction"): ev.get("eventDate") for ev in rdap.get("events", []) if isinstance(ev, dict)}
+                    statuses = ", ".join(rdap.get("status", [])[:4]) or "active"
+                    reg_date = events.get("registration")
+                    exp_date = events.get("expiration")
+                    registrar = ""
+                    for ent in rdap.get("entities", []):
+                        if "registrar" in (ent.get("roles") or []):
+                            vcard = ent.get("vcardArray") or []
+                            if len(vcard) > 1:
+                                for item in vcard[1]:
+                                    if isinstance(item, list) and item[0] == "fn":
+                                        registrar = str(item[3])
+                                        break
+                    findings.append(
+                        TinyFishFinding(
+                            title=f"RDAP Registration Record: {host}",
+                            description=(
+                                f"Domain status: {statuses}. "
+                                f"{f'Registrar: {registrar}. ' if registrar else ''}"
+                                f"Registered: {reg_date or 'N/A'}, Expires: {exp_date or 'N/A'}."
+                            ),
+                            source_name="ICANN RDAP Registry",
+                            source_url=rdap_url,
+                            published_at=events.get("last changed") or reg_date,
+                            category="Domain Registration",
+                            confidence="HIGH",
+                            relevance="Baseline domain registration record",
+                        )
+                    )
+                except Exception:
+                    pass
+
+            if isinstance(doh_resp, httpx.Response) and doh_resp.status_code == 200:
+                try:
+                    doh = doh_resp.json()
+                    answers = [a.get("data") for a in doh.get("Answer", []) if a.get("type") == 1]
+                    if answers:
+                        findings.append(
+                            TinyFishFinding(
+                                title=f"Passive DNS A-Record Resolution: {host}",
+                                description=f"Resolved IPv4 address(es): {', '.join(answers[:5])} (DNS status={doh.get('Status')}).",
+                                source_name="Google Public DNS (DoH)",
+                                source_url=doh_url,
+                                published_at=utc_now_iso(),
+                                category="Passive DNS",
+                                confidence="HIGH",
+                                relevance="Baseline passive DNS resolution",
+                            )
+                        )
+                except Exception:
+                    pass
+
+            if isinstance(urlscan_resp, httpx.Response) and urlscan_resp.status_code == 200:
+                try:
+                    us = urlscan_resp.json()
+                    results = us.get("results") or []
+                    if results:
+                        malicious_hits = [
+                            r for r in results
+                            if (r.get("verdicts") or {}).get("overall", {}).get("malicious")
+                            or ((r.get("verdicts") or {}).get("overall", {}).get("score") or 0) > 0
+                        ]
+                        sample = malicious_hits[0] if malicious_hits else results[0]
+                        page = sample.get("page") or {}
+                        task_info = sample.get("task") or {}
+                        verdict = (sample.get("verdicts") or {}).get("overall") or {}
+                        is_mal = bool(malicious_hits)
+                        report_url = sample.get("result") or f"https://urlscan.io/search/#{quote(urlscan_q)}"
+                        findings.append(
+                            TinyFishFinding(
+                                title=(
+                                    f"URLscan.io Malicious Verdict for {host}"
+                                    if is_mal
+                                    else f"URLscan.io Public Scan History for {host} ({len(results)} recent scan(s))"
+                                ),
+                                description=(
+                                    f"URLscan observed page {page.get('url', host)} (IP: {page.get('ip', 'N/A')}, "
+                                    f"ASN: {page.get('asnname', 'N/A')}). Overall score: {verdict.get('score', 0)}, "
+                                    f"verdict={'malicious_flagged' if is_mal else 'clean'}, tags={verdict.get('tags', [])}."
+                                ),
+                                source_name="Public Security Research Publications",
+                                source_url=report_url,
+                                published_at=task_info.get("time"),
+                                category="Threat Research" if is_mal else "Baseline Reputation",
+                                confidence="HIGH" if is_mal else "MEDIUM",
+                                relevance="Malicious URLscan verdict" if is_mal else "Baseline URLscan scan history (clean)",
+                            )
+                        )
+                except Exception:
+                    pass
+
+        elif indicator_type == IndicatorType.IP:
+            rdap_ip_url = f"https://rdap.org/ip/{quote(host)}"
+            urlscan_q = f"page.ip:{host}"
+            rdap_resp, urlscan_resp = await asyncio.gather(
+                client.get(rdap_ip_url),
+                client.get(f"https://urlscan.io/api/v1/search/?q={quote(urlscan_q)}&size=5"),
+                return_exceptions=True,
+            )
+            if isinstance(rdap_resp, httpx.Response) and rdap_resp.status_code == 200:
+                try:
+                    rdap = rdap_resp.json()
+                    findings.append(
+                        TinyFishFinding(
+                            title=f"RDAP IP Network Allocation: {host}",
+                            description=(
+                                f"Network: {rdap.get('name', 'N/A')} ({rdap.get('startAddress', '')} - {rdap.get('endAddress', '')}), "
+                                f"Country: {rdap.get('country', 'N/A')}."
+                            ),
+                            source_name="ICANN RDAP Registry",
+                            source_url=rdap_ip_url,
+                            published_at=utc_now_iso(),
+                            category="Network Allocation",
+                            confidence="HIGH",
+                            relevance="Baseline IP registration record",
+                        )
+                    )
+                except Exception:
+                    pass
+
+            if isinstance(urlscan_resp, httpx.Response) and urlscan_resp.status_code == 200:
+                try:
+                    us = urlscan_resp.json()
+                    results = us.get("results") or []
+                    if results:
+                        malicious_hits = [
+                            r for r in results
+                            if (r.get("verdicts") or {}).get("overall", {}).get("malicious")
+                        ]
+                        sample = malicious_hits[0] if malicious_hits else results[0]
+                        page = sample.get("page") or {}
+                        is_mal = bool(malicious_hits)
+                        findings.append(
+                            TinyFishFinding(
+                                title=(
+                                    f"URLscan.io Malicious Host Activity on {host}"
+                                    if is_mal
+                                    else f"URLscan.io Passive Host History for {host} ({len(results)} scan(s))"
+                                ),
+                                description=f"Observed domain {page.get('domain', 'N/A')} hosted on {host}; verdict={'malicious_flagged' if is_mal else 'clean'}.",
+                                source_name="Public Security Research Publications",
+                                source_url=sample.get("result") or f"https://urlscan.io/search/#{quote(urlscan_q)}",
+                                published_at=(sample.get("task") or {}).get("time"),
+                                category="Threat Research" if is_mal else "Baseline Reputation",
+                                confidence="HIGH" if is_mal else "MEDIUM",
+                                relevance="Malicious URLscan verdict" if is_mal else "Baseline URLscan host history",
+                            )
+                        )
+                except Exception:
+                    pass
+
+    return findings
+
+
 def _convert_live_findings(
     findings: List[TinyFishFinding],
 ) -> Tuple[List[EvidenceItem], List[RelatedVulnerability]]:
-    """Map TinyFish live extraction findings into EvidenceItems and RelatedVulnerabilities."""
+    """Map TinyFish & passive public intel findings into EvidenceItems and RelatedVulnerabilities."""
     import re
 
     cve_pattern = re.compile(r"CVE-(?:1999|20\d{2})-\d{4,}", re.IGNORECASE)
     evidence: List[EvidenceItem] = []
     vulns_by_id: Dict[str, RelatedVulnerability] = {}
+    baseline_cats = {"Domain Registration", "Passive DNS", "Network Allocation", "Web Content Snapshot", "Baseline Reputation"}
 
     for idx, f in enumerate(findings):
         try:
@@ -520,6 +772,8 @@ def _convert_live_findings(
         claim_status = _classify_claim_status(f.source_name, f.category, conf)
         reliability = 0.95 if claim_status == EvidenceClaimStatus.CONFIRMED_FACT else (0.78 if claim_status == EvidenceClaimStatus.REPORTED_CLAIM else 0.45)
         recency = _recency_from_date(f.published_at)
+        is_baseline = f.category in baseline_cats and "suspicious" not in f.relevance.lower() and "malicious" not in f.relevance.lower()
+        rel_score = 0.22 if is_baseline else 0.85
 
         # Correlate by extracted CVE if present, otherwise by normalized topic slug
         matched_cves = sorted({m.upper() for m in cve_pattern.findall(f"{f.title} {f.description} {f.source_url}")})
@@ -536,7 +790,7 @@ def _convert_live_findings(
             confidence=conf,
             claim_status=claim_status,
             relevance=f.relevance,
-            relevance_score=0.85,
+            relevance_score=rel_score,
             source_reliability=reliability,
             recency_score=recency,
             correlation_group_id=group_key,
@@ -555,13 +809,23 @@ def _convert_live_findings(
                     cve_id=cve_id,
                     title=f.title,
                     cvss_score=cvss_float,
-                    kev_listed="kev" in f"{f.source_name} {f.category} {f.description}".lower(),
+                    kev_listed="kev" in f"{f.source_name} {f.category} {f.description}".lower() or bool(f.raw_metadata.get("kev_listed")),
                     summary=f.description[:320],
                     source_url=f.source_url,
                     published_at=f.published_at,
                     claim_status=claim_status,
                     is_demo=False,
                 )
+            else:
+                # Merge KEV flag or CVSS if a second source confirms it
+                existing = vulns_by_id[cve_id]
+                if "kev" in f"{f.source_name} {f.category} {f.description}".lower() or f.raw_metadata.get("kev_listed"):
+                    existing.kev_listed = True
+                if existing.cvss_score is None and f.raw_metadata.get("cvss_score") is not None:
+                    try:
+                        existing.cvss_score = float(f.raw_metadata["cvss_score"])
+                    except (TypeError, ValueError):
+                        pass
 
     return evidence, list(vulns_by_id.values())
 
@@ -596,14 +860,18 @@ class IntelligenceService:
         recommendations: List[str] = []
 
         if mode == OperatingMode.LIVE_INTELLIGENCE_MODE:
-            tf_result = await self.tinyfish_client.research(
-                indicator=indicator,
-                indicator_type=indicator_type.value,
-                queries=queries,
-                sources=THREAT_SOURCE_ADAPTERS,
+            tf_result, passive_findings = await asyncio.gather(
+                self.tinyfish_client.research(
+                    indicator=indicator,
+                    indicator_type=indicator_type.value,
+                    queries=queries,
+                    sources=THREAT_SOURCE_ADAPTERS,
+                ),
+                _fetch_public_passive_intel(indicator, indicator_type),
             )
-            live_error = tf_result.error
-            evidence, related_vulns = _convert_live_findings(tf_result.findings)
+            combined_findings = [*passive_findings, *tf_result.findings]
+            live_error = tf_result.error if not combined_findings else None
+            evidence, related_vulns = _convert_live_findings(combined_findings)
             if live_error:
                 recommendations = [
                     f"Resolve TinyFish API connectivity issue ({live_error}) and re-run investigation.",
@@ -611,12 +879,12 @@ class IntelligenceService:
                 ]
             elif not evidence:
                 recommendations = [
-                    f"No threat findings were returned by TinyFish for {indicator}; maintain baseline monitoring.",
+                    f"No threat findings were returned for {indicator}; maintain baseline monitoring.",
                     "Corroborate with internal EDR, DNS, and firewall telemetry before clearing the indicator.",
                 ]
             else:
                 recommendations = [
-                    "Prioritize remediation for any confirmed facts or CISA KEV-listed vulnerabilities.",
+                    "Prioritize remediation for any confirmed facts, malicious verdicts, or CISA KEV-listed vulnerabilities.",
                     "Search internal telemetry (SIEM, proxy, DNS, EDR) for historical activity involving this indicator.",
                     "Validate all findings against primary vendor advisories before emergency containment changes.",
                 ]

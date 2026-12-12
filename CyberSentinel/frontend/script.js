@@ -126,7 +126,7 @@
     if (explicitType) return explicitType;
     const v = indicator.trim();
     if (/^CVE-(1999|20\d{2})-\d{4,}$/i.test(v)) return "cve";
-    if (/^https?:\/\//i.test(v)) return "url";
+    if (/^https?:\/\//i.test(v) || (/^[^\s/]+\.[^\s/]+\/.+/.test(v) && !v.startsWith("/"))) return "url";
     if (/^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(v) || v.includes(":")) return "ip";
     return "domain";
   }
@@ -467,12 +467,135 @@
     };
   }
 
-  function staticBuildInvestigation(indicator, explicitType, analystNotes, isDemoPreset) {
+  async function staticFetchBrowserPassiveIntel(normalized, indType) {
+    if (!["domain", "url", "ip"].includes(indType)) return [];
+    let host = normalized;
+    if (indType === "url") {
+      try {
+        host = new URL(normalized).hostname;
+      } catch {
+        return [];
+      }
+    }
+    if (!host || host.endsWith(".example")) return [];
+
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const findings = [];
+    const fetchJson = async (url) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const resp = await fetch(url, { signal: ctrl.signal });
+        if (!resp.ok) return null;
+        return await resp.json();
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    if (indType === "ip") {
+      const rdapUrl = `https://rdap.org/ip/${encodeURIComponent(host)}`;
+      const rdap = await fetchJson(rdapUrl);
+      if (rdap) {
+        findings.push({
+          id: `ev-static-rdap-${Math.random().toString(16).slice(2, 8)}`,
+          title: `RDAP IP Network Allocation: ${host}`,
+          description: `Network: ${rdap.name || "N/A"} (${rdap.startAddress || ""} - ${rdap.endAddress || ""}), Country: ${rdap.country || "N/A"}.`,
+          source_name: "ICANN RDAP Registry",
+          source_url: rdapUrl,
+          published_at: now,
+          category: "Network Allocation",
+          confidence: "HIGH",
+          claim_status: "CONFIRMED_FACT",
+          relevance: "Baseline IP registration record",
+          relevance_score: 0.22,
+          source_reliability: 0.95,
+          recency_score: 0.95,
+          correlation_group_id: `cluster-rdap-${host}`,
+          is_demo: false,
+        });
+      }
+      return findings;
+    }
+
+    const rdapUrl = `https://rdap.org/domain/${encodeURIComponent(host)}`;
+    const dohUrl = `https://dns.google/resolve?name=${encodeURIComponent(host)}&type=A`;
+    const [rdap, doh] = await Promise.all([fetchJson(rdapUrl), fetchJson(dohUrl)]);
+
+    if (rdap) {
+      const events = Object.fromEntries((rdap.events || []).map((e) => [e.eventAction, e.eventDate]));
+      const statuses = (rdap.status || []).slice(0, 4).join(", ") || "active";
+      findings.push({
+        id: `ev-static-rdap-${Math.random().toString(16).slice(2, 8)}`,
+        title: `RDAP Registration Record: ${host}`,
+        description: `Domain status: ${statuses}. Registered: ${events.registration || "N/A"}, Expires: ${events.expiration || "N/A"}.`,
+        source_name: "ICANN RDAP Registry",
+        source_url: rdapUrl,
+        published_at: events["last changed"] || events.registration || now,
+        category: "Domain Registration",
+        confidence: "HIGH",
+        claim_status: "CONFIRMED_FACT",
+        relevance: "Baseline domain registration record",
+        relevance_score: 0.22,
+        source_reliability: 0.95,
+        recency_score: 0.85,
+        correlation_group_id: `cluster-rdap-${host}`,
+        is_demo: false,
+      });
+    }
+
+    if (doh && Array.isArray(doh.Answer)) {
+      const ips = doh.Answer.filter((a) => a.type === 1).map((a) => a.data).slice(0, 5);
+      if (ips.length > 0) {
+        findings.push({
+          id: `ev-static-doh-${Math.random().toString(16).slice(2, 8)}`,
+          title: `Passive DNS A-Record Resolution: ${host}`,
+          description: `Resolved IPv4 address(es): ${ips.join(", ")} (DNS status=${doh.Status}).`,
+          source_name: "Google Public DNS (DoH)",
+          source_url: dohUrl,
+          published_at: now,
+          category: "Passive DNS",
+          confidence: "HIGH",
+          claim_status: "CONFIRMED_FACT",
+          relevance: "Baseline passive DNS resolution",
+          relevance_score: 0.2,
+          source_reliability: 0.95,
+          recency_score: 0.98,
+          correlation_group_id: `cluster-dns-${host}`,
+          is_demo: false,
+        });
+      }
+    }
+
+    return findings;
+  }
+
+  function staticBuildInvestigation(indicator, explicitType, analystNotes, isDemoPreset, extraLiveEvidence = []) {
     const indType = staticDetectType(indicator, explicitType);
-    const normalized = indType === "cve" ? indicator.toUpperCase() : indType === "domain" ? indicator.toLowerCase().replace(/\.$/, "") : indicator.trim();
+    let normalized = indicator.trim();
+    if (indType === "cve") normalized = normalized.toUpperCase();
+    else if (indType === "domain") {
+      if (/^https?:\/\//i.test(normalized)) {
+        try { normalized = new URL(normalized).hostname; } catch {}
+      }
+      normalized = normalized.toLowerCase().replace(/\.$/, "");
+    } else if (indType === "url" && !/^https?:\/\//i.test(normalized)) {
+      normalized = `https://${normalized}`;
+    }
     const createdAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
     const queries = staticBuildQueries(normalized, indType);
-    const { evidence, vulns, recs } = staticDemoPayload(normalized, indType);
+    const demoData = staticDemoPayload(normalized, indType);
+    const evidence = [...extraLiveEvidence, ...demoData.evidence];
+    const vulns = demoData.vulns;
+    const recs = extraLiveEvidence.length > 0 && demoData.evidence.length === 0
+      ? [
+          `Baseline passive DNS and RDAP records were retrieved for ${normalized} without threat matches in this browser session.`,
+          "Connect the local FastAPI backend (127.0.0.1:8000) in Settings for TinyFish Web Agent inspection and URLscan.io threat verdicts.",
+          "Missing threat evidence is not proof of safety; corroborate with internal proxy/EDR telemetry.",
+        ]
+      : demoData.recs;
 
     // Correlate & deduplicate
     const grouped = {};
@@ -527,8 +650,17 @@
       };
     } else {
       const evMap = Object.fromEntries(evidence.map((e) => [e.id, e]));
+      const baselineCats = new Set(["domain registration", "passive dns", "network allocation", "web content snapshot", "baseline reputation"]);
+      const hasThreatSignals = vulns.length > 0 || evidence.some((e) => {
+        if (baselineCats.has(e.category.toLowerCase())) {
+          return /suspicious web indicators/i.test(e.relevance);
+        }
+        const blob = `${e.title} ${e.description} ${e.category} ${e.relevance}`.toLowerCase();
+        if (/(malicious verdict|malicious_flagged|phishing|ransomware|known exploited|active exploit|command-and-control|malware|suspicious|cve-)/.test(blob)) return true;
+        return e.relevance_score >= 0.45;
+      });
       const maxCvss = Math.max(0, ...vulns.map((v) => v.cvss_score || 0));
-      const vulnRaw = maxCvss > 0 ? Math.min(1, maxCvss / 10) : evidence.some((e) => /malware|c2|phishing/i.test(`${e.category} ${e.title} ${e.description}`)) ? 0.6 : unverified === evidence.length ? 0.2 : 0.35;
+      const vulnRaw = maxCvss > 0 ? Math.min(1, maxCvss / 10) : evidence.some((e) => /malware|c2|phishing|malicious/i.test(`${e.category} ${e.title} ${e.description}`)) ? 0.6 : !hasThreatSignals ? 0 : unverified === evidence.length ? 0.2 : 0.35;
       const vulnPts = Math.round(vulnRaw * 250) / 10;
 
       const hasKev = vulns.some((v) => v.kev_listed);
@@ -536,25 +668,27 @@
       let unverifiedExp = false;
       clusters.forEach((c) => {
         const txt = c.evidence_ids.map((id) => `${evMap[id].title} ${evMap[id].description} ${evMap[id].category}`.toLowerCase()).join(" ");
-        if (/(kev|known exploited|active exploit|in the wild|ransomware|command-and-control|c2|malware delivery)/.test(txt)) {
+        if (/(kev|known exploited|active exploit|in the wild|ransomware|command-and-control|c2|malware delivery|phishing|malicious)/.test(txt)) {
           if (c.claim_status === "UNVERIFIED_INDICATOR") unverifiedExp = true;
           else expClusters += 1;
         }
       });
-      const expRaw = hasKev ? 1.0 : expClusters >= 2 ? 0.88 : expClusters === 1 ? 0.68 : unverifiedExp ? 0.35 : 0.15;
+      const expRaw = hasKev ? 1.0 : expClusters >= 2 ? 0.88 : expClusters === 1 ? 0.68 : unverifiedExp ? 0.35 : !hasThreatSignals ? 0 : 0.15;
       const expPts = Math.round(expRaw * 250) / 10;
 
       const relVals = clusters.map((c) => Math.max(...c.evidence_ids.map((id) => evMap[id].relevance_score)));
       let relRaw = relVals.reduce((a, b) => a + b, 0) / relVals.length;
-      if (relVals.length >= 2) relRaw = Math.min(1, relRaw * 1.08);
+      if (relVals.length >= 2 && hasThreatSignals) relRaw = Math.min(1, relRaw * 1.08);
       const relPts = Math.round(relRaw * 200) / 10;
 
       const srcVals = clusters.map((c) => Math.max(...c.evidence_ids.map((id) => evMap[id].source_reliability)));
       let srcRaw = srcVals.reduce((a, b) => a + b, 0) / srcVals.length;
-      if (confirmed === 0 && reported === 0 && unverified > 0) srcRaw = Math.min(srcRaw, 0.45);
+      if (!hasThreatSignals) srcRaw = Math.min(srcRaw * 0.25, 0.25);
+      else if (confirmed === 0 && reported === 0 && unverified > 0) srcRaw = Math.min(srcRaw, 0.45);
       const srcPts = Math.round(srcRaw * 150) / 10;
 
-      const recRaw = Math.max(...clusters.map((c) => Math.max(...c.evidence_ids.map((id) => evMap[id].recency_score))));
+      let recRaw = Math.max(...clusters.map((c) => Math.max(...c.evidence_ids.map((id) => evMap[id].recency_score))));
+      if (!hasThreatSignals) recRaw = Math.min(recRaw * 0.25, 0.25);
       const recPts = Math.round(recRaw * 150) / 10;
 
       const score = Math.min(100, Math.max(0, Math.round(vulnPts + expPts + relPts + srcPts + recPts)));
@@ -644,7 +778,7 @@
     localStorage.setItem(STATIC_STORAGE_KEY, JSON.stringify(items));
   }
 
-  function staticHandleRequest(path, options = {}) {
+  async function staticHandleRequest(path, options = {}) {
     const method = (options.method || "GET").toUpperCase();
     const cleanPath = path.split("?")[0];
     const items = staticGetStore();
@@ -724,7 +858,11 @@
       const body = JSON.parse(options.body || "{}");
       const err = validateIndicatorClient(body.indicator || "", body.indicator_type || null);
       if (err) throw new Error(err);
-      const res = staticBuildInvestigation(body.indicator, body.indicator_type || null, body.analyst_notes, false);
+      const indType = staticDetectType(body.indicator, body.indicator_type || null);
+      let normalized = body.indicator.trim();
+      if (indType === "url" && !/^https?:\/\//i.test(normalized)) normalized = `https://${normalized}`;
+      const extraEvidence = await staticFetchBrowserPassiveIntel(normalized, indType);
+      const res = staticBuildInvestigation(body.indicator, body.indicator_type || null, body.analyst_notes, false, extraEvidence);
       staticSaveStore([res, ...items]);
       return res;
     }
@@ -927,6 +1065,7 @@
     const ipv4Re = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
     const ipv6Re = /^[0-9a-fA-F:]+$/;
     const domainRe = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
+    const bareUrlRe = /^[^\s/]+\.[^\s/]+\/.+/;
 
     if (explicitType === "cve" && !cveRe.test(val)) {
       return "Invalid CVE identifier. Example: CVE-2024-3400";
@@ -934,24 +1073,31 @@
     if (explicitType === "ip" && !ipv4Re.test(val) && !(val.includes(":") && ipv6Re.test(val))) {
       return "Invalid IPv4 or IPv6 address.";
     }
-    if (explicitType === "domain" && !domainRe.test(val)) {
-      return "Invalid domain format. Example: example.com";
+    if (explicitType === "domain") {
+      let dom = val;
+      if (/^https?:\/\//i.test(dom)) {
+        try { dom = new URL(dom).hostname; } catch {}
+      }
+      if (!domainRe.test(dom.replace(/\.$/, ""))) {
+        return "Invalid domain format. Example: example.com";
+      }
     }
     if (explicitType === "url") {
+      const candidate = /^https?:\/\//i.test(val) ? val : `https://${val}`;
       try {
-        const u = new URL(val);
-        if (!["http:", "https:"].includes(u.protocol)) {
-          return "URL must start with http:// or https://";
+        const u = new URL(candidate);
+        if (!["http:", "https:"].includes(u.protocol) || (!domainRe.test(u.hostname) && !ipv4Re.test(u.hostname))) {
+          return "URL must have a valid domain or IP host.";
         }
       } catch {
         return "Invalid URL format.";
       }
     }
     if (!explicitType) {
-      const looksUrl = val.startsWith("http://") || val.startsWith("https://");
+      const looksUrl = /^https?:\/\//i.test(val) || bareUrlRe.test(val);
       const looksCve = cveRe.test(val);
       const looksIp = ipv4Re.test(val) || (val.includes(":") && ipv6Re.test(val));
-      const looksDomain = domainRe.test(val);
+      const looksDomain = domainRe.test(val.replace(/\.$/, ""));
       if (!looksUrl && !looksCve && !looksIp && !looksDomain) {
         return "Enter a valid Domain, CVE-YYYY-NNNN+, IPv4/IPv6, or http(s) URL.";
       }

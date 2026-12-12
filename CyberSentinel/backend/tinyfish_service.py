@@ -119,7 +119,7 @@ def default_request_payload(
 
 
 def _build_tinyfish_agent_tasks(indicator: str, indicator_type: str) -> List[Dict[str, str]]:
-    """Construct passive read-only TinyFish Web Agent {url, goal} tasks per indicator type."""
+    """Construct fast, non-CAPTCHA passive TinyFish Web Agent {url, goal} tasks."""
     if indicator_type == "cve":
         cve_id = indicator.upper()
         return [
@@ -134,41 +134,20 @@ def _build_tinyfish_agent_tasks(indicator: str, indicator_type: str) -> List[Dic
                     "source_url (string), blocked_or_captcha (boolean)."
                 ),
             },
-            {
-                "url": f"https://www.cisa.gov/known-exploited-vulnerabilities-catalog?search_api_fulltext={cve_id}",
-                "source_name": "CISA Known Exploited Vulnerabilities Catalog",
-                "category": "KEV Catalog",
-                "goal": (
-                    f"Check if {cve_id} appears in the filtered CISA KEV catalog results on this page. "
-                    "If not listed, set found to false. Return JSON with keys: found (boolean), title (string), "
-                    "summary (string), published_at (dateAdded string or null), due_date (string or null), "
-                    "source_url (string), blocked_or_captcha (boolean)."
-                ),
-            },
         ]
 
-    if indicator_type in {"domain", "ip", "url"}:
+    if indicator_type in {"domain", "url"}:
+        target_url = indicator if indicator_type == "url" else f"https://{indicator}"
         return [
             {
-                "url": "https://www.cisa.gov/news-events/cybersecurity-advisories",
-                "source_name": "Public Security Research Publications",
-                "category": "Threat Research",
+                "url": target_url,
+                "source_name": "TinyFish Live Web Inspection",
+                "category": "Web Content Snapshot",
                 "goal": (
-                    f"Search visible CISA cybersecurity advisories for any reference to {indicator}. "
-                    "If no match exists, set found to false without inventing findings. "
-                    "Return JSON with keys: found (boolean), findings (array of objects with "
-                    "title, description, source_url, published_at, confidence), blocked_or_captcha (boolean)."
-                ),
-            },
-            {
-                "url": "https://urlhaus.abuse.ch/browse/",
-                "source_name": "Public Security Research Publications",
-                "category": "Threat Research",
-                "goal": (
-                    f"Passively search URLhaus public browse page for {indicator}. "
-                    "If not listed, set found to false and return an empty findings array. "
-                    "Return JSON with keys: found (boolean), findings (array of objects with "
-                    "title, description, source_url, published_at, confidence), blocked_or_captcha (boolean)."
+                    "Passively inspect visible page content without submitting any forms or credentials. "
+                    "Return JSON with keys: found (boolean), title (string), summary (string), "
+                    "has_login_or_credential_form (boolean), suspicious_signals (array of strings), "
+                    "final_url (string), source_url (string), blocked_or_captcha (boolean)."
                 ),
             },
         ]
@@ -203,33 +182,62 @@ def _parse_agent_task_response(
             return nested_findings, None
 
         # Single structured finding object
-        summary = str(result_obj.get("summary") or result_obj.get("description") or "").strip()
-        title = str(result_obj.get("title") or "").strip()
-        if result_obj.get("found") or (title and summary):
-            source_url = str(result_obj.get("source_url") or task["url"]).strip()
+        summary = str(
+            result_obj.get("summary")
+            or result_obj.get("short_summary")
+            or result_obj.get("description")
+            or ""
+        ).strip()
+        title = str(
+            result_obj.get("title")
+            or result_obj.get("page_title")
+            or ""
+        ).strip()
+        if result_obj.get("found") or title or summary:
+            source_url = str(
+                result_obj.get("final_url")
+                or result_obj.get("source_url")
+                or task["url"]
+            ).strip()
             published_at = (
                 result_obj.get("published_at")
                 or result_obj.get("published_date")
                 or body.get("finished_at")
                 or body.get("timestamp")
             )
+            suspicious_signals = result_obj.get("suspicious_signals") or []
+            has_login = bool(result_obj.get("has_login_or_credential_form"))
+            extra_notes = []
+            if has_login:
+                extra_notes.append("Login/credential form detected on page.")
+            if isinstance(suspicious_signals, list) and suspicious_signals:
+                extra_notes.append("Signals: " + ", ".join(str(s) for s in suspicious_signals[:5]))
+            full_summary = summary or "Extracted via TinyFish Web Agent."
+            if extra_notes:
+                full_summary = f"{full_summary} ({' '.join(extra_notes)})"
+
+            relevance = (
+                "Suspicious web indicators observed"
+                if (isinstance(suspicious_signals, list) and len(suspicious_signals) > 0)
+                else ("Baseline live web page inspection" if task["category"] == "Web Content Snapshot" else "Live TinyFish extracted match")
+            )
             metadata = {
                 k: v
                 for k, v in result_obj.items()
-                if k not in {"title", "summary", "description", "source_url", "published_at", "published_date"}
+                if k not in {"title", "page_title", "summary", "short_summary", "description", "source_url", "published_at", "published_date"}
             }
             if "cvss_score" not in metadata and metadata.get("cvss_base_score") is not None:
                 metadata["cvss_score"] = metadata["cvss_base_score"]
             return [
                 TinyFishFinding(
                     title=title or f"{task['source_name']} Finding",
-                    description=summary or "Extracted via TinyFish Web Agent.",
+                    description=full_summary,
                     source_name=task["source_name"],
                     source_url=source_url,
                     published_at=str(published_at).strip() if published_at else None,
                     category=task["category"],
                     confidence="HIGH" if "CISA" in task["source_name"] or "NIST" in task["source_name"] else "MEDIUM",
-                    relevance="Live TinyFish extracted match",
+                    relevance=relevance,
                     raw_metadata=metadata,
                 )
             ], None
@@ -409,7 +417,8 @@ class TinyFishClient:
                     query_count=len(queries),
                 )
 
-            async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
+            task_timeout = min(self.config.timeout_seconds, 45.0)
+            async with httpx.AsyncClient(timeout=task_timeout) as client:
                 results = await asyncio.gather(
                     *(self._run_agent_task(client, headers, t) for t in tasks),
                     return_exceptions=False,
