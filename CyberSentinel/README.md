@@ -2,7 +2,11 @@
 
 **THE AUTONOMOUS CYBER THREAT INTELLIGENCE AGENT**
 
+Live GitHub Pages UI: **https://silentwildcard.github.io/Cyber-Yoddha/**
+
 CyberSentinel is a passive, defensive cyber threat intelligence command center that investigates domains, CVEs, IP addresses, and URLs across public security sources, correlates and deduplicates findings, computes a transparent 0–100 risk score, persists investigations in SQLite, and produces exportable 9-section threat intelligence reports.
+
+> **Using Live TinyFish Mode from GitHub Pages:** GitHub Pages hosts the static frontend in `DEMO MODE`. To run live TinyFish investigations from `https://silentwildcard.github.io/Cyber-Yoddha/` without exposing your API key in frontend code, start the local backend (`uvicorn main:app --host 127.0.0.1 --port 8000`) with `TINYFISH_API_KEY` in `backend/.env`, then open **Settings → Connect Local Backend (127.0.0.1:8000)** on the GitHub Pages site.
 
 ---
 

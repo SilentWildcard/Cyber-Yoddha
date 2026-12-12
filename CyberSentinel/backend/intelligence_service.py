@@ -108,23 +108,31 @@ def _classify_claim_status(source_name: str, category: str, confidence: Confiden
 def _recency_from_date(published_at: Optional[str]) -> float:
     if not published_at:
         return 0.5
+    dt: Optional[datetime] = None
+    cleaned = published_at.strip().replace("Z", "+00:00")
     try:
-        cleaned = published_at.replace("Z", "+00:00")
         dt = datetime.fromisoformat(cleaned[:19] if len(cleaned) >= 19 else cleaned)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        days_old = max(0, (datetime.now(timezone.utc) - dt).days)
-        if days_old <= 30:
-            return 0.98
-        if days_old <= 180:
-            return 0.85
-        if days_old <= 365:
-            return 0.72
-        if days_old <= 730:
-            return 0.55
-        return 0.40
     except ValueError:
+        for fmt in ("%b %d, %Y", "%B %d, %Y", "%Y-%m-%d", "%m/%d/%Y"):
+            try:
+                dt = datetime.strptime(published_at.strip(), fmt)
+                break
+            except ValueError:
+                continue
+    if dt is None:
         return 0.5
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    days_old = max(0, (datetime.now(timezone.utc) - dt).days)
+    if days_old <= 30:
+        return 0.98
+    if days_old <= 180:
+        return 0.85
+    if days_old <= 365:
+        return 0.72
+    if days_old <= 730:
+        return 0.55
+    return 0.40
 
 
 def correlate_evidence(evidence: List[EvidenceItem]) -> List[CorrelationCluster]:
@@ -514,7 +522,7 @@ def _convert_live_findings(
         recency = _recency_from_date(f.published_at)
 
         # Correlate by extracted CVE if present, otherwise by normalized topic slug
-        matched_cves = sorted({m.upper() for m in cve_pattern.findall(f"{f.title} {f.description}")})
+        matched_cves = sorted({m.upper() for m in cve_pattern.findall(f"{f.title} {f.description} {f.source_url}")})
         group_key = f"cluster-cve-{matched_cves[0].lower()}" if matched_cves else f"cluster-topic-{abs(hash(f.title.lower()[:48])) % 100000}"
 
         ev = EvidenceItem(
