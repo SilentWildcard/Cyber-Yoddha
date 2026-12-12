@@ -1,13 +1,16 @@
 /* CyberSentinel (CyberYoddha) SOC Frontend Controller */
 
 (() => {
+  const IS_GITHUB_PAGES = window.location.hostname.endsWith(".github.io");
+  const SAVED_API_BASE = localStorage.getItem("cybersentinel_api_base");
   const DEFAULT_API_BASE =
     window.location.protocol === "file:"
       ? "http://127.0.0.1:8000"
       : window.location.origin;
 
   const state = {
-    apiBase: localStorage.getItem("cybersentinel_api_base") || DEFAULT_API_BASE,
+    apiBase: SAVED_API_BASE || DEFAULT_API_BASE,
+    staticMode: (IS_GITHUB_PAGES || window.location.protocol === "file:") && !SAVED_API_BASE,
     activeSection: "overview",
     overview: null,
     history: [],
@@ -79,31 +82,798 @@
     $("global-alert").classList.add("hidden");
   }
 
-  async function apiFetch(path, options = {}) {
-    const url = `${state.apiBase.replace(/\/$/, "")}${path}`;
-    const response = await fetch(url, {
-      headers: {
-        "Content-Type": "application/json",
-        ...(options.headers || {}),
-      },
-      ...options,
+  /* ---------------- Static GitHub Pages Standalone Engine ---------------- */
+  const STATIC_STORAGE_KEY = "cybersentinel_static_investigations_v1";
+  const STATIC_ADAPTERS = [
+    {
+      adapter_id: "cisa_kev",
+      source_name: "CISA Known Exploited Vulnerabilities Catalog",
+      base_url: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+      category: "KEV Catalog",
+      reliability: "0.98",
+    },
+    {
+      adapter_id: "nist_nvd",
+      source_name: "NIST National Vulnerability Database",
+      base_url: "https://nvd.nist.gov/",
+      category: "NVD Advisory",
+      reliability: "0.96",
+    },
+    {
+      adapter_id: "mitre_attack",
+      source_name: "MITRE ATT&CK",
+      base_url: "https://attack.mitre.org/",
+      category: "MITRE ATT&CK",
+      reliability: "0.95",
+    },
+    {
+      adapter_id: "vendor_advisories",
+      source_name: "Official Cybersecurity Vendor Advisories",
+      base_url: "https://msrc.microsoft.com/update-guide/",
+      category: "Vendor Advisory",
+      reliability: "0.93",
+    },
+    {
+      adapter_id: "security_research",
+      source_name: "Public Security Research Publications",
+      base_url: "https://www.cisa.gov/news-events/cybersecurity-advisories",
+      category: "Threat Research",
+      reliability: "0.80",
+    },
+  ];
+
+  function staticDetectType(indicator, explicitType) {
+    if (explicitType) return explicitType;
+    const v = indicator.trim();
+    if (/^CVE-(1999|20\d{2})-\d{4,}$/i.test(v)) return "cve";
+    if (/^https?:\/\//i.test(v)) return "url";
+    if (/^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(v) || v.includes(":")) return "ip";
+    return "domain";
+  }
+
+  function staticBuildQueries(indicator, indType) {
+    if (indType === "cve") {
+      return [
+        `${indicator} site:nvd.nist.gov CVSS advisory`,
+        `${indicator} site:cisa.gov known exploited vulnerabilities`,
+        `${indicator} official vendor security advisory patch mitigation`,
+        `${indicator} MITRE ATT&CK exploitation technique threat research`,
+      ];
+    }
+    if (indType === "domain") {
+      return [
+        `"${indicator}" passive threat intelligence malware phishing advisory`,
+        `"${indicator}" CISA security advisory or abuse report`,
+        `"${indicator}" related CVE exploitation campaign MITRE ATT&CK`,
+      ];
+    }
+    if (indType === "ip") {
+      return [
+        `"${indicator}" passive threat intelligence C2 botnet scanner report`,
+        `"${indicator}" security research IOC advisory`,
+        `"${indicator}" associated vulnerability exploitation campaign`,
+      ];
+    }
+    return [
+      `"${indicator}" malware distribution phishing URL threat research`,
+      `"${indicator}" passive infrastructure reputation security advisory`,
+      `"${indicator}" MITRE ATT&CK delivery or command-and-control campaign`,
+    ];
+  }
+
+  function staticDemoPayload(indicator, indType) {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const upper = indicator.toUpperCase();
+    const lower = indicator.toLowerCase();
+
+    if (indType === "cve" && upper === "CVE-2024-3400") {
+      return {
+        evidence: [
+          {
+            id: "ev-demo-3400-1",
+            title: "[DEMO SAMPLE] CISA KEV Entry: PAN-OS GlobalProtect Command Injection",
+            description:
+              "DEMO MODE SAMPLE: CVE-2024-3400 is listed in the CISA Known Exploited Vulnerabilities Catalog as an OS command injection vulnerability in Palo Alto Networks PAN-OS GlobalProtect feature subjected to active exploitation.",
+            source_name: "CISA Known Exploited Vulnerabilities Catalog",
+            source_url: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+            published_at: "2024-04-12T00:00:00Z",
+            category: "KEV Catalog",
+            confidence: "HIGH",
+            claim_status: "CONFIRMED_FACT",
+            relevance: "Direct match to CVE-2024-3400",
+            relevance_score: 1.0,
+            source_reliability: 0.98,
+            recency_score: 0.78,
+            correlation_group_id: "cluster-cve-2024-3400-core",
+            is_demo: true,
+          },
+          {
+            id: "ev-demo-3400-2",
+            title: "[DEMO SAMPLE] NVD Advisory Record for CVE-2024-3400 (CVSS 10.0)",
+            description:
+              "DEMO MODE SAMPLE: NIST NVD records CVE-2024-3400 with CVSS v3.1 base score 10.0 (Critical), allowing an unauthenticated attacker to execute arbitrary code with root privileges on the firewall.",
+            source_name: "NIST National Vulnerability Database",
+            source_url: "https://nvd.nist.gov/vuln/detail/CVE-2024-3400",
+            published_at: "2024-04-12T00:00:00Z",
+            category: "NVD Advisory",
+            confidence: "HIGH",
+            claim_status: "CONFIRMED_FACT",
+            relevance: "Direct match to CVE-2024-3400",
+            relevance_score: 1.0,
+            source_reliability: 0.96,
+            recency_score: 0.78,
+            correlation_group_id: "cluster-cve-2024-3400-core",
+            is_demo: true,
+          },
+          {
+            id: "ev-demo-3400-3",
+            title: "[DEMO SAMPLE] Vendor Security Advisory & Remediation Guidance (PAN-SA-2024-0015)",
+            description:
+              "DEMO MODE SAMPLE: Official Palo Alto Networks advisory documents affected PAN-OS 10.2, 11.0, and 11.1 versions with GlobalProtect gateway/portal enabled, fixed releases, and Threat Prevention signatures.",
+            source_name: "Official Cybersecurity Vendor Advisories",
+            source_url: "https://security.paloaltonetworks.com/CVE-2024-3400",
+            published_at: "2024-04-14T00:00:00Z",
+            category: "Vendor Advisory",
+            confidence: "HIGH",
+            claim_status: "CONFIRMED_FACT",
+            relevance: "Direct vendor remediation reference",
+            relevance_score: 0.96,
+            source_reliability: 0.95,
+            recency_score: 0.78,
+            correlation_group_id: "cluster-cve-2024-3400-core",
+            is_demo: true,
+          },
+          {
+            id: "ev-demo-3400-4",
+            title: "[DEMO SAMPLE] MITRE ATT&CK Mapping: Exploit Public-Facing Application (T1190)",
+            description:
+              "DEMO MODE SAMPLE: Threat research maps observed exploitation to MITRE ATT&CK T1190 (Exploit Public-Facing Application) followed by T1059 (Command and Scripting Interpreter).",
+            source_name: "MITRE ATT&CK",
+            source_url: "https://attack.mitre.org/techniques/T1190/",
+            published_at: "2024-04-15T00:00:00Z",
+            category: "MITRE ATT&CK",
+            confidence: "HIGH",
+            claim_status: "REPORTED_CLAIM",
+            relevance: "Mapped adversary TTPs for CVE-2024-3400",
+            relevance_score: 0.92,
+            source_reliability: 0.94,
+            recency_score: 0.76,
+            correlation_group_id: "cluster-cve-2024-3400-ttps",
+            is_demo: true,
+          },
+          {
+            id: "ev-demo-3400-5",
+            title: "[DEMO SAMPLE] Security Research Analysis of Operation MidnightEclipse",
+            description:
+              "DEMO MODE SAMPLE: Public threat research describes post-exploitation python backdoor staging associated with CVE-2024-3400 exploitation prior to hotfix release.",
+            source_name: "Public Security Research Publications",
+            source_url: "https://www.cisa.gov/news-events/cybersecurity-advisories",
+            published_at: "2024-04-16T00:00:00Z",
+            category: "Threat Research",
+            confidence: "MEDIUM",
+            claim_status: "REPORTED_CLAIM",
+            relevance: "Campaign attribution & TTP corroboration",
+            relevance_score: 0.88,
+            source_reliability: 0.82,
+            recency_score: 0.76,
+            correlation_group_id: "cluster-cve-2024-3400-ttps",
+            is_demo: true,
+          },
+        ],
+        vulns: [
+          {
+            cve_id: "CVE-2024-3400",
+            title: "Palo Alto Networks PAN-OS GlobalProtect OS Command Injection",
+            cvss_score: 10.0,
+            kev_listed: true,
+            summary:
+              "Unauthenticated arbitrary file creation and command injection with root privileges in vulnerable PAN-OS configurations.",
+            source_url: "https://nvd.nist.gov/vuln/detail/CVE-2024-3400",
+            published_at: "2024-04-12T00:00:00Z",
+            claim_status: "CONFIRMED_FACT",
+            is_demo: true,
+          },
+        ],
+        recs: [
+          "Immediately verify PAN-OS firewall inventory and upgrade to patched versions specified in PAN-SA-2024-0015.",
+          "Enable Threat Prevention signatures (ID 95187) or follow vendor mitigation guidance if maintenance window is delayed.",
+          "Audit perimeter firewall logs and configuration backups for unauthorized artifacts referenced in CISA advisories.",
+          "Isolate management interfaces from untrusted networks and rotate device credentials if compromise indicators appear.",
+        ],
+      };
+    }
+
+    if (indType === "domain" && (lower === "cdn-auth-sync.example" || lower === "update-telemetry-node.example")) {
+      return {
+        evidence: [
+          {
+            id: "ev-demo-dom-1",
+            title: `[DEMO SAMPLE] Phishing & Credential-Harvesting Infrastructure Report for ${indicator}`,
+            description: `DEMO MODE SAMPLE: Simulated threat research report flags ${indicator} as a lookalike authentication relay domain observed delivering obfuscated JavaScript credential harvesters.`,
+            source_name: "Public Security Research Publications",
+            source_url: "https://www.cisa.gov/news-events/cybersecurity-advisories",
+            published_at: now,
+            category: "Threat Research",
+            confidence: "HIGH",
+            claim_status: "REPORTED_CLAIM",
+            relevance: "Direct match to investigated domain",
+            relevance_score: 0.95,
+            source_reliability: 0.82,
+            recency_score: 0.98,
+            correlation_group_id: "cluster-demo-domain-phish",
+            is_demo: true,
+          },
+          {
+            id: "ev-demo-dom-2",
+            title: "[DEMO SAMPLE] MITRE ATT&CK T1566 / T1583.001 Infrastructure Staging Pattern",
+            description:
+              "DEMO MODE SAMPLE: Domain naming pattern and reported relay behavior align with MITRE ATT&CK Acquire Infrastructure: Domains (T1583.001) supporting Phishing (T1566).",
+            source_name: "MITRE ATT&CK",
+            source_url: "https://attack.mitre.org/techniques/T1583/001/",
+            published_at: now,
+            category: "MITRE ATT&CK",
+            confidence: "MEDIUM",
+            claim_status: "REPORTED_CLAIM",
+            relevance: "Behavioral TTP correlation",
+            relevance_score: 0.84,
+            source_reliability: 0.94,
+            recency_score: 0.92,
+            correlation_group_id: "cluster-demo-domain-phish",
+            is_demo: true,
+          },
+          {
+            id: "ev-demo-dom-3",
+            title: "[DEMO SAMPLE] Unverified Passive DNS Rapid-Rotation Signal",
+            description: `DEMO MODE SAMPLE: Unverified community indicator notes newly observed resolution shifts for ${indicator}; requires live verification via FastAPI + TinyFish API.`,
+            source_name: "Public Security Research Publications",
+            source_url: "https://attack.mitre.org/",
+            published_at: now,
+            category: "Threat Research",
+            confidence: "LOW",
+            claim_status: "UNVERIFIED_INDICATOR",
+            relevance: "Unverified infrastructure telemetry",
+            relevance_score: 0.65,
+            source_reliability: 0.55,
+            recency_score: 0.95,
+            correlation_group_id: "cluster-demo-domain-pdns",
+            is_demo: true,
+          },
+        ],
+        vulns: [],
+        recs: [
+          `Place ${indicator} in DNS sinkhole/watchlist monitoring and inspect proxy logs for historical outbound lookups.`,
+          "Alert identity/IAM teams to audit recent sign-ins from users who accessed the domain.",
+          "Connect a FastAPI backend with TINYFISH_API_KEY in Settings for live external OSINT verification.",
+        ],
+      };
+    }
+
+    if (indType === "ip" && (indicator === "198.51.100.42" || indicator === "203.0.113.77")) {
+      return {
+        evidence: [
+          {
+            id: "ev-demo-ip-1",
+            title: `[DEMO SAMPLE] C2 & Automated Exploit Relay Observation for ${indicator}`,
+            description: `DEMO MODE SAMPLE: Simulated advisory (RFC 5737 documentation IP) correlates ${indicator} with automated scanning and secondary payload staging targeting exposed edge appliances.`,
+            source_name: "Public Security Research Publications",
+            source_url: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+            published_at: now,
+            category: "Threat Research",
+            confidence: "HIGH",
+            claim_status: "REPORTED_CLAIM",
+            relevance: "Direct IP match in sample threat feed",
+            relevance_score: 0.92,
+            source_reliability: 0.84,
+            recency_score: 0.96,
+            correlation_group_id: "cluster-demo-ip-c2",
+            is_demo: true,
+          },
+          {
+            id: "ev-demo-ip-2",
+            title: "[DEMO SAMPLE] MITRE ATT&CK T1071 Application Layer Protocol C2 Pattern",
+            description:
+              "DEMO MODE SAMPLE: Observed HTTPS beaconing patterns correspond to MITRE ATT&CK T1071.001 (Web Protocols).",
+            source_name: "MITRE ATT&CK",
+            source_url: "https://attack.mitre.org/techniques/T1071/001/",
+            published_at: now,
+            category: "MITRE ATT&CK",
+            confidence: "MEDIUM",
+            claim_status: "REPORTED_CLAIM",
+            relevance: "TTP alignment with observed network activity",
+            relevance_score: 0.8,
+            source_reliability: 0.93,
+            recency_score: 0.9,
+            correlation_group_id: "cluster-demo-ip-c2",
+            is_demo: true,
+          },
+        ],
+        vulns: [],
+        recs: [
+          `Search SIEM, firewall, and NetFlow logs for any egress sessions to ${indicator}.`,
+          "Review perimeter appliances for unpatched internet-facing services and enforce strict egress allowlisting.",
+          "Configure a FastAPI backend with TINYFISH_API_KEY to query live reputation sources.",
+        ],
+      };
+    }
+
+    if (indType === "url" && lower.includes("cdn-auth-sync.example")) {
+      return {
+        evidence: [
+          {
+            id: "ev-demo-url-1",
+            title: `[DEMO SAMPLE] Suspicious Remote Script Hosting URL: ${indicator}`,
+            description:
+              "DEMO MODE SAMPLE: Sample intelligence flags this URL path as serving an unauthorized authentication script mimic associated with credential interception.",
+            source_name: "Public Security Research Publications",
+            source_url: "https://attack.mitre.org/techniques/T1059/007/",
+            published_at: now,
+            category: "Threat Research",
+            confidence: "MEDIUM",
+            claim_status: "REPORTED_CLAIM",
+            relevance: "Direct URL match in sample dataset",
+            relevance_score: 0.9,
+            source_reliability: 0.8,
+            recency_score: 0.95,
+            correlation_group_id: "cluster-demo-url-script",
+            is_demo: true,
+          },
+        ],
+        vulns: [],
+        recs: [
+          "Block the specific URL path at secure web gateway (SWG) / proxy controls.",
+          "Inspect endpoint browser telemetry for script execution or token theft artifacts.",
+          "Connect FastAPI + TinyFish API credentials for live URL reputation extraction.",
+        ],
+      };
+    }
+
+    if (indType === "cve") {
+      return {
+        evidence: [
+          {
+            id: `ev-demo-${Math.random().toString(16).slice(2, 10)}`,
+            title: `[DEMO MODE] Live NVD/KEV Query Deferred for ${upper}`,
+            description: `Static GitHub Pages DEMO MODE is active. CyberSentinel did not fabricate CVE details for ${upper}. Connect a FastAPI backend configured with TINYFISH_API_KEY to retrieve live NVD CVSS metrics, CISA KEV status, and vendor advisories.`,
+            source_name: "NIST National Vulnerability Database",
+            source_url: `https://nvd.nist.gov/vuln/detail/${upper}`,
+            published_at: null,
+            category: "NVD Advisory",
+            confidence: "LOW",
+            claim_status: "UNVERIFIED_INDICATOR",
+            relevance: "Pending live verification",
+            relevance_score: 0.25,
+            source_reliability: 0.5,
+            recency_score: 0.4,
+            correlation_group_id: `cluster-unverified-${lower}`,
+            is_demo: true,
+          },
+        ],
+        vulns: [],
+        recs: [
+          `Verify ${upper} directly in NVD (https://nvd.nist.gov/vuln/detail/${upper}) and the CISA KEV catalog.`,
+          "Connect a live CyberSentinel FastAPI backend with TINYFISH_API_KEY in Settings.",
+        ],
+      };
+    }
+
+    return {
+      evidence: [],
+      vulns: [],
+      recs: [
+        `No pre-loaded demo threat match exists for ${indicator}; verify via live TinyFish API or internal SIEM/EDR telemetry.`,
+        "Do not assume missing evidence in DEMO MODE indicates the indicator is safe.",
+        "Configure a live FastAPI backend URL in Settings to enable LIVE INTELLIGENCE MODE.",
+      ],
+    };
+  }
+
+  function staticBuildInvestigation(indicator, explicitType, analystNotes, isDemoPreset) {
+    const indType = staticDetectType(indicator, explicitType);
+    const normalized = indType === "cve" ? indicator.toUpperCase() : indType === "domain" ? indicator.toLowerCase().replace(/\.$/, "") : indicator.trim();
+    const createdAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const queries = staticBuildQueries(normalized, indType);
+    const { evidence, vulns, recs } = staticDemoPayload(normalized, indType);
+
+    // Correlate & deduplicate
+    const grouped = {};
+    evidence.forEach((ev) => {
+      if (!grouped[ev.correlation_group_id]) grouped[ev.correlation_group_id] = [];
+      grouped[ev.correlation_group_id].push(ev);
+    });
+    const priority = { CONFIRMED_FACT: 0, REPORTED_CLAIM: 1, UNVERIFIED_INDICATOR: 2 };
+    const clusters = Object.entries(grouped).map(([gid, items]) => {
+      const sorted = [...items].sort((a, b) => priority[a.claim_status] - priority[b.claim_status] || b.source_reliability - a.source_reliability);
+      const primary = sorted[0];
+      return {
+        cluster_id: gid,
+        incident_topic: primary.title,
+        primary_source: primary.source_name,
+        supporting_sources: sorted.slice(1).map((i) => i.source_name),
+        evidence_ids: sorted.map((i) => i.id),
+        corroborated_count: sorted.length,
+        deduplicated_weight_note:
+          sorted.length === 1
+            ? "Independent primary finding."
+            : `${sorted.length} sources reference the same underlying incident; counted once in risk scoring to prevent duplicate amplification.`,
+        claim_status: primary.claim_status,
+      };
     });
 
-    if (!response.ok) {
-      let detail = `Request failed (${response.status})`;
-      try {
-        const body = await response.json();
-        if (typeof body.detail === "string") {
-          detail = body.detail;
-        } else if (Array.isArray(body.detail) && body.detail[0]?.msg) {
-          detail = body.detail[0].msg;
+    const confirmed = evidence.filter((e) => e.claim_status === "CONFIRMED_FACT").length;
+    const reported = evidence.filter((e) => e.claim_status === "REPORTED_CLAIM").length;
+    const unverified = evidence.filter((e) => e.claim_status === "UNVERIFIED_INDICATOR").length;
+
+    let riskAssessment;
+    if (evidence.length === 0 && vulns.length === 0) {
+      riskAssessment = {
+        score: 0,
+        level: "LOW",
+        explanation: `Score is 0/100 (LOW) based solely on zero observed threat findings for ${normalized} (${indType}). Missing evidence is not proof of safety and requires continued monitoring or live TinyFish verification.`,
+        confirmed_facts_count: 0,
+        reported_claims_count: 0,
+        unverified_indicators_count: 0,
+        evidence_gaps: [
+          `No direct matches were returned across ${STATIC_ADAPTERS.length} checked passive intelligence adapters.`,
+          "Missing evidence is NOT proof of safety: zero-day, private, or newly staged threats may be unindexed.",
+          "Static GitHub Pages DEMO MODE is active; live external sources were not queried.",
+        ],
+        breakdown: [
+          { factor: "Vulnerability Severity", weight: 25, raw_score: 0, weighted_points: 0, rationale: "No correlated CVEs or vulnerability advisories observed." },
+          { factor: "Exploitation Evidence", weight: 25, raw_score: 0, weighted_points: 0, rationale: "No confirmed exploitation or CISA KEV listing observed." },
+          { factor: "Threat Intelligence Relevance", weight: 20, raw_score: 0, weighted_points: 0, rationale: "No correlated threat reports matched the submitted indicator." },
+          { factor: "Source Reliability", weight: 15, raw_score: 0, weighted_points: 0, rationale: "No primary or secondary security reports to score." },
+          { factor: "Recency of Evidence", weight: 15, raw_score: 0, weighted_points: 0, rationale: "No dated observations available." },
+        ],
+      };
+    } else {
+      const evMap = Object.fromEntries(evidence.map((e) => [e.id, e]));
+      const maxCvss = Math.max(0, ...vulns.map((v) => v.cvss_score || 0));
+      const vulnRaw = maxCvss > 0 ? Math.min(1, maxCvss / 10) : evidence.some((e) => /malware|c2|phishing/i.test(`${e.category} ${e.title} ${e.description}`)) ? 0.6 : unverified === evidence.length ? 0.2 : 0.35;
+      const vulnPts = Math.round(vulnRaw * 250) / 10;
+
+      const hasKev = vulns.some((v) => v.kev_listed);
+      let expClusters = 0;
+      let unverifiedExp = false;
+      clusters.forEach((c) => {
+        const txt = c.evidence_ids.map((id) => `${evMap[id].title} ${evMap[id].description} ${evMap[id].category}`.toLowerCase()).join(" ");
+        if (/(kev|known exploited|active exploit|in the wild|ransomware|command-and-control|c2|malware delivery)/.test(txt)) {
+          if (c.claim_status === "UNVERIFIED_INDICATOR") unverifiedExp = true;
+          else expClusters += 1;
         }
-      } catch {
-        // Keep generic error message
-      }
-      throw new Error(detail);
+      });
+      const expRaw = hasKev ? 1.0 : expClusters >= 2 ? 0.88 : expClusters === 1 ? 0.68 : unverifiedExp ? 0.35 : 0.15;
+      const expPts = Math.round(expRaw * 250) / 10;
+
+      const relVals = clusters.map((c) => Math.max(...c.evidence_ids.map((id) => evMap[id].relevance_score)));
+      let relRaw = relVals.reduce((a, b) => a + b, 0) / relVals.length;
+      if (relVals.length >= 2) relRaw = Math.min(1, relRaw * 1.08);
+      const relPts = Math.round(relRaw * 200) / 10;
+
+      const srcVals = clusters.map((c) => Math.max(...c.evidence_ids.map((id) => evMap[id].source_reliability)));
+      let srcRaw = srcVals.reduce((a, b) => a + b, 0) / srcVals.length;
+      if (confirmed === 0 && reported === 0 && unverified > 0) srcRaw = Math.min(srcRaw, 0.45);
+      const srcPts = Math.round(srcRaw * 150) / 10;
+
+      const recRaw = Math.max(...clusters.map((c) => Math.max(...c.evidence_ids.map((id) => evMap[id].recency_score))));
+      const recPts = Math.round(recRaw * 150) / 10;
+
+      const score = Math.min(100, Math.max(0, Math.round(vulnPts + expPts + relPts + srcPts + recPts)));
+      const level = score >= 75 ? "CRITICAL" : score >= 50 ? "HIGH" : score >= 25 ? "MODERATE" : "LOW";
+      const gaps = [];
+      if (confirmed === 0) gaps.push("No primary confirmed facts (e.g., CISA KEV / NVD / Vendor PSIRT) were observed; current findings rely on secondary or unverified signals.");
+      if (vulns.length === 0) gaps.push("No specific CVE identifiers were directly linked to this indicator.");
+      gaps.push("Static GitHub Pages DEMO MODE active: findings reflect labelled sample threat intelligence until connected to a live FastAPI + TinyFish backend.");
+      gaps.push("Passive assessment only: internal host telemetry, firewall logs, and asset context are required for final impact determination.");
+
+      riskAssessment = {
+        score,
+        level,
+        explanation: `Risk score ${score}/100 (${level}) assigned across ${clusters.length} deduplicated correlation cluster(s) representing ${evidence.length} evidence item(s). Distinction: ${confirmed} confirmed fact(s), ${reported} reported claim(s), ${unverified} unverified indicator(s). Missing evidence is never treated as proof of safety.`,
+        confirmed_facts_count: confirmed,
+        reported_claims_count: reported,
+        unverified_indicators_count: unverified,
+        evidence_gaps: gaps,
+        breakdown: [
+          { factor: "Vulnerability Severity", weight: 25, raw_score: Number(vulnRaw.toFixed(2)), weighted_points: vulnPts, rationale: maxCvss > 0 ? `Highest correlated CVSS base score is ${maxCvss.toFixed(1)}/10.0.` : "Assessed from advisory and abuse indicators." },
+          { factor: "Exploitation Evidence", weight: 25, raw_score: Number(expRaw.toFixed(2)), weighted_points: expPts, rationale: hasKev ? "Confirmed in CISA KEV sample entry." : "Evaluated per deduplicated incident cluster." },
+          { factor: "Threat Intelligence Relevance", weight: 20, raw_score: Number(relRaw.toFixed(2)), weighted_points: relPts, rationale: `Evaluated across ${clusters.length} deduplicated incident cluster(s).` },
+          { factor: "Source Reliability", weight: 15, raw_score: Number(srcRaw.toFixed(2)), weighted_points: srcPts, rationale: `${confirmed} confirmed fact(s), ${reported} reported claim(s), ${unverified} unverified.` },
+          { factor: "Recency of Evidence", weight: 15, raw_score: Number(recRaw.toFixed(2)), weighted_points: recPts, rationale: "Scored from most recent observation timestamp." },
+        ],
+      };
     }
-    return response.json();
+
+    const sourcesChecked = STATIC_ADAPTERS.map((a) => {
+      const cnt = evidence.filter((e) => e.source_name === a.source_name || e.category === a.category).length;
+      return {
+        adapter_id: a.adapter_id,
+        source_name: a.source_name,
+        base_url: a.base_url,
+        status: cnt > 0 ? "demo_matched" : "demo_checked",
+        findings_count: cnt,
+        mode: "DEMO_MODE",
+        note: "Static GitHub Pages DEMO MODE (sample intelligence only)",
+      };
+    });
+
+    return {
+      id: `inv-${Math.random().toString(16).slice(2, 14)}`,
+      indicator: normalized,
+      indicator_type: indType,
+      mode: "DEMO_MODE",
+      mode_label: "DEMO MODE (Static GitHub Pages — Sample Intelligence)",
+      status: "completed",
+      created_at: createdAt,
+      completed_at: createdAt,
+      analyst_notes: analystNotes || null,
+      queries_executed: queries,
+      sources_checked: sourcesChecked,
+      risk_assessment: riskAssessment,
+      evidence,
+      correlation_clusters: clusters,
+      related_vulnerabilities: vulns,
+      recommendations: recs,
+      summary: `[DEMO_MODE] Completed passive threat investigation for ${indType.toUpperCase()} \`${normalized}\`. Risk assessed at ${riskAssessment.score}/100 (${riskAssessment.level}) across ${clusters.length} deduplicated correlation cluster(s) and ${evidence.length} evidence item(s).`,
+      is_demo_preset: Boolean(isDemoPreset),
+    };
+  }
+
+  function staticGetStore() {
+    try {
+      const raw = localStorage.getItem(STATIC_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage parse failure and reseed
+    }
+    const seed = [
+      staticBuildInvestigation(
+        "CVE-2024-3400",
+        "cve",
+        "Initial GitHub Pages presentation seed (DEMO MODE sample intelligence).",
+        true
+      ),
+    ];
+    localStorage.setItem(STATIC_STORAGE_KEY, JSON.stringify(seed));
+    return seed;
+  }
+
+  function staticSaveStore(items) {
+    localStorage.setItem(STATIC_STORAGE_KEY, JSON.stringify(items));
+  }
+
+  function staticHandleRequest(path, options = {}) {
+    const method = (options.method || "GET").toUpperCase();
+    const cleanPath = path.split("?")[0];
+    const items = staticGetStore();
+
+    if (cleanPath === "/api/health") {
+      return {
+        status: "healthy",
+        service: "CyberSentinel (Static GitHub Pages Mode)",
+        mode: "DEMO_MODE",
+        tinyfish: {
+          configured: false,
+          mode: "DEMO_MODE",
+          endpoint: "Static Browser Demo Engine (No Backend Attached)",
+          auth_header: "Authorization (Backend Required)",
+          timeout_seconds: 20,
+          key_present: false,
+        },
+        stored_investigations: items.length,
+      };
+    }
+
+    if (cleanPath === "/api/overview") {
+      const distribution = { LOW: 0, MODERATE: 0, HIGH: 0, CRITICAL: 0 };
+      let threats = 0;
+      let highRisk = 0;
+      let sources = 0;
+      items.forEach((inv) => {
+        distribution[inv.risk_assessment.level] = (distribution[inv.risk_assessment.level] || 0) + 1;
+        if (inv.evidence.length > 0 || inv.risk_assessment.score >= 25) threats += 1;
+        if (inv.risk_assessment.level === "HIGH" || inv.risk_assessment.level === "CRITICAL") highRisk += 1;
+        sources += inv.sources_checked.length;
+      });
+      return {
+        total_investigations: items.length,
+        threats_identified: threats,
+        high_risk_findings: highRisk,
+        sources_analyzed: sources,
+        severity_distribution: distribution,
+        recent_activity: items.slice(0, 8).map((inv) => ({
+          id: inv.id,
+          indicator: inv.indicator,
+          indicator_type: inv.indicator_type,
+          mode: inv.mode,
+          risk_score: inv.risk_assessment.score,
+          risk_level: inv.risk_assessment.level,
+          evidence_count: inv.evidence.length,
+          vulnerabilities_count: inv.related_vulnerabilities.length,
+          sources_analyzed_count: inv.sources_checked.length,
+          created_at: inv.created_at,
+          is_demo_preset: inv.is_demo_preset,
+        })),
+        mode: "DEMO_MODE",
+        tinyfish_configured: false,
+      };
+    }
+
+    if (cleanPath === "/api/sources") {
+      return { mode: "DEMO_MODE", tinyfish: { configured: false }, adapters: STATIC_ADAPTERS };
+    }
+
+    if (cleanPath === "/api/investigations/demo" && method === "POST") {
+      const qs = new URLSearchParams(path.split("?")[1] || "");
+      const preset = qs.get("preset") || "cve";
+      const map = {
+        cve: ["CVE-2024-3400", "cve", "Demo preset: CISA KEV critical firewall vulnerability"],
+        domain: ["cdn-auth-sync.example", "domain", "Demo preset: suspicious lookalike authentication domain"],
+        ip: ["198.51.100.42", "ip", "Demo preset: RFC 5737 C2 infrastructure indicator"],
+        url: ["https://cdn-auth-sync.example/v2/session.js", "url", "Demo preset: malicious script staging URL"],
+      };
+      const [ind, typ, note] = map[preset] || map.cve;
+      const res = staticBuildInvestigation(ind, typ, note, true);
+      staticSaveStore([res, ...items]);
+      return res;
+    }
+
+    if (cleanPath === "/api/investigations" && method === "POST") {
+      const body = JSON.parse(options.body || "{}");
+      const err = validateIndicatorClient(body.indicator || "", body.indicator_type || null);
+      if (err) throw new Error(err);
+      const res = staticBuildInvestigation(body.indicator, body.indicator_type || null, body.analyst_notes, false);
+      staticSaveStore([res, ...items]);
+      return res;
+    }
+
+    if (cleanPath === "/api/investigations" && method === "GET") {
+      return items.map((inv) => ({
+        id: inv.id,
+        indicator: inv.indicator,
+        indicator_type: inv.indicator_type,
+        mode: inv.mode,
+        risk_score: inv.risk_assessment.score,
+        risk_level: inv.risk_assessment.level,
+        evidence_count: inv.evidence.length,
+        vulnerabilities_count: inv.related_vulnerabilities.length,
+        sources_analyzed_count: inv.sources_checked.length,
+        created_at: inv.created_at,
+        is_demo_preset: inv.is_demo_preset,
+      }));
+    }
+
+    if (cleanPath === "/api/intelligence/feed") {
+      const threat_findings = [];
+      const vulnerabilities = [];
+      items.forEach((inv) => {
+        inv.evidence.forEach((ev) =>
+          threat_findings.push({ investigation_id: inv.id, indicator: inv.indicator, indicator_type: inv.indicator_type, mode: inv.mode, ...ev })
+        );
+        inv.related_vulnerabilities.forEach((v) =>
+          vulnerabilities.push({ investigation_id: inv.id, indicator: inv.indicator, mode: inv.mode, ...v })
+        );
+      });
+      return { total_investigations: items.length, threat_findings, vulnerabilities };
+    }
+
+    const reportMatch = cleanPath.match(/^\/api\/investigations\/([^/]+)\/report$/);
+    if (reportMatch) {
+      const inv = items.find((i) => i.id === decodeURIComponent(reportMatch[1]));
+      if (!inv) throw new Error("Investigation not found.");
+      const seen = new Set();
+      const refs = [];
+      inv.evidence.forEach((ev) => {
+        if (!seen.has(ev.source_url)) {
+          seen.add(ev.source_url);
+          refs.push({
+            source_name: ev.source_name,
+            title: ev.title,
+            url: ev.source_url,
+            published_at: ev.published_at || "Not specified",
+            claim_status: ev.claim_status,
+          });
+        }
+      });
+      return {
+        report_id: `rep-${Math.random().toString(16).slice(2, 12)}`,
+        investigation_id: inv.id,
+        generated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+        mode: inv.mode,
+        mode_notice: "STATIC GITHUB PAGES DEMO REPORT: Generated in browser DEMO MODE using sample intelligence.",
+        investigation_summary: inv.summary,
+        investigated_indicator: {
+          indicator: inv.indicator,
+          indicator_type: inv.indicator_type,
+          investigated_at: inv.created_at,
+          analyst_notes: inv.analyst_notes || "None provided",
+          queries_executed: inv.queries_executed,
+        },
+        overall_risk_assessment: inv.risk_assessment,
+        key_findings: inv.correlation_clusters.map((c) => ({
+          cluster_id: c.cluster_id,
+          headline: c.incident_topic,
+          primary_source: c.primary_source,
+          corroborating_sources: c.supporting_sources,
+          claim_status: c.claim_status,
+          deduplication_note: c.deduplicated_weight_note,
+        })),
+        related_cves_or_threat_intel: inv.related_vulnerabilities,
+        supporting_evidence: inv.evidence,
+        source_references: refs,
+        confidence_and_limitations: {
+          operating_mode: inv.mode,
+          confirmed_facts: inv.risk_assessment.confirmed_facts_count,
+          reported_claims: inv.risk_assessment.reported_claims_count,
+          unverified_indicators: inv.risk_assessment.unverified_indicators_count,
+          evidence_gaps: inv.risk_assessment.evidence_gaps,
+          passive_collection_policy:
+            "CyberSentinel performs passive defensive intelligence collection only. No active scanning, exploitation, credential attacks, or intrusive probing were performed.",
+        },
+        defensive_recommendations: inv.recommendations,
+      };
+    }
+
+    const itemMatch = cleanPath.match(/^\/api\/investigations\/([^/]+)$/);
+    if (itemMatch) {
+      const targetId = decodeURIComponent(itemMatch[1]);
+      if (method === "DELETE") {
+        const next = items.filter((i) => i.id !== targetId);
+        staticSaveStore(next);
+        return { deleted: true, id: targetId };
+      }
+      const inv = items.find((i) => i.id === targetId);
+      if (!inv) throw new Error("Investigation not found.");
+      return inv;
+    }
+
+    throw new Error(`Unsupported endpoint in static mode: ${cleanPath}`);
+  }
+
+  async function apiFetch(path, options = {}) {
+    if (state.staticMode) {
+      return staticHandleRequest(path, options);
+    }
+
+    const url = `${state.apiBase.replace(/\/$/, "")}${path}`;
+    try {
+      const response = await fetch(url, {
+        headers: {
+          "Content-Type": "application/json",
+          ...(options.headers || {}),
+        },
+        ...options,
+      });
+
+      if (!response.ok) {
+        // If hosted on a static origin without a saved custom backend and /api returns 404, degrade gracefully
+        if (response.status === 404 && !localStorage.getItem("cybersentinel_api_base")) {
+          state.staticMode = true;
+          return staticHandleRequest(path, options);
+        }
+        let detail = `Request failed (${response.status})`;
+        try {
+          const body = await response.json();
+          if (typeof body.detail === "string") {
+            detail = body.detail;
+          } else if (Array.isArray(body.detail) && body.detail[0]?.msg) {
+            detail = body.detail[0].msg;
+          }
+        } catch {
+          // Keep generic error message
+        }
+        throw new Error(detail);
+      }
+      return response.json();
+    } catch (err) {
+      if (!localStorage.getItem("cybersentinel_api_base") && err instanceof TypeError) {
+        state.staticMode = true;
+        return staticHandleRequest(path, options);
+      }
+      throw err;
+    }
   }
 
   function updateGlobalModeBadge(healthOrOverview) {
@@ -120,6 +890,9 @@
     if (healthOrOverview.mode === "LIVE_INTELLIGENCE_MODE") {
       badge.classList.add("mode-live");
       text.textContent = "LIVE INTELLIGENCE MODE";
+    } else if (state.staticMode) {
+      badge.classList.add("mode-demo");
+      text.textContent = "DEMO MODE (GITHUB PAGES)";
     } else {
       badge.classList.add("mode-demo");
       text.textContent = "DEMO MODE (SAMPLE INTEL)";
@@ -989,10 +1762,15 @@
       const val = $("api-base-input").value.trim();
       if (val) {
         state.apiBase = val;
+        state.staticMode = false;
         localStorage.setItem("cybersentinel_api_base", val);
-        loadSettings();
-        loadOverview();
+      } else {
+        localStorage.removeItem("cybersentinel_api_base");
+        state.apiBase = DEFAULT_API_BASE;
+        state.staticMode = IS_GITHUB_PAGES || window.location.protocol === "file:";
       }
+      loadSettings();
+      loadOverview();
     });
   }
 
