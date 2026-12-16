@@ -13,9 +13,11 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
+from dotenv import load_dotenv
 
 
 @dataclass(frozen=True)
@@ -205,20 +207,25 @@ def _parse_agent_task_response(
                 or body.get("finished_at")
                 or body.get("timestamp")
             )
-            suspicious_signals = result_obj.get("suspicious_signals") or []
+            raw_signals = result_obj.get("suspicious_signals") or []
+            suspicious_signals = [
+                str(s).strip()
+                for s in (raw_signals if isinstance(raw_signals, list) else [])
+                if str(s).strip() and not str(s).strip().lower().startswith(("none", "n/a", "no ", "not "))
+            ]
             has_login = bool(result_obj.get("has_login_or_credential_form"))
             extra_notes = []
             if has_login:
                 extra_notes.append("Login/credential form detected on page.")
-            if isinstance(suspicious_signals, list) and suspicious_signals:
-                extra_notes.append("Signals: " + ", ".join(str(s) for s in suspicious_signals[:5]))
+            if suspicious_signals:
+                extra_notes.append("Signals: " + ", ".join(suspicious_signals[:5]))
             full_summary = summary or "Extracted via TinyFish Web Agent."
             if extra_notes:
                 full_summary = f"{full_summary} ({' '.join(extra_notes)})"
 
             relevance = (
                 "Suspicious web indicators observed"
-                if (isinstance(suspicious_signals, list) and len(suspicious_signals) > 0)
+                if suspicious_signals
                 else ("Baseline live web page inspection" if task["category"] == "Web Content Snapshot" else "Live TinyFish extracted match")
             )
             metadata = {
@@ -329,7 +336,10 @@ class TinyFishClient:
         self._response_parser = response_parser
 
     def refresh_config(self) -> None:
-        """Reload configuration from environment variables."""
+        """Reload configuration from .env (if present) and environment variables."""
+        env_path = Path(__file__).resolve().parent / ".env"
+        if env_path.exists():
+            load_dotenv(env_path, override=True)
         self.config = TinyFishConfig.from_env()
 
     def is_configured(self) -> bool:
@@ -417,7 +427,7 @@ class TinyFishClient:
                     query_count=len(queries),
                 )
 
-            task_timeout = min(self.config.timeout_seconds, 45.0)
+            task_timeout = min(self.config.timeout_seconds, 75.0)
             async with httpx.AsyncClient(timeout=task_timeout) as client:
                 results = await asyncio.gather(
                     *(self._run_agent_task(client, headers, t) for t in tasks),

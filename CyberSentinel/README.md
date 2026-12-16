@@ -62,8 +62,12 @@ copy .env.example .env
 # Edit .env and set TINYFISH_API_KEY=... to enable LIVE INTELLIGENCE MODE
 ```
 
-### 3. Run the Application
+### 3. Run the Application (Manual or Persistent Auto-Start)
 
+**Persistent Windows Background Service (Recommended — survives restarts):**
+Run `CyberSentinel\start_cybersentinel.bat` (or register `start_cybersentinel.ps1` as a Windows Logon Scheduled Task). It automatically bootstraps `.venv` if missing, keeps `127.0.0.1:8000` alive, and hot-reloads `backend/.env` whenever you update `TINYFISH_API_KEY`.
+
+**Manual Terminal Launch:**
 ```powershell
 cd CyberSentinel\backend
 uvicorn main:app --host 127.0.0.1 --port 8000 --reload
