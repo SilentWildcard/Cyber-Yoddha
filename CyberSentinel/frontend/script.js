@@ -954,6 +954,24 @@
       };
     }
 
+    if (cleanPath === "/api/ml/health") {
+      return {
+        available: false,
+        status: "unavailable",
+        error: "ML URL classification requires the CyberSentinel FastAPI backend + ML service (ports 8000/8001). Static GitHub Pages mode does not run Python scikit-learn.",
+      };
+    }
+
+    if (cleanPath === "/api/ml/predict" && method === "POST") {
+      const body = JSON.parse(options.body || "{}");
+      return {
+        available: false,
+        model_status: "unavailable",
+        url: body.url || "",
+        error: "ML URL classification is unavailable in Static GitHub Pages Mode. Connect the local FastAPI backend (127.0.0.1:8000) and ML service (127.0.0.1:8001) in Settings.",
+      };
+    }
+
     const itemMatch = cleanPath.match(/^\/api\/investigations\/([^/]+)$/);
     if (itemMatch) {
       const targetId = decodeURIComponent(itemMatch[1]);
@@ -1492,7 +1510,125 @@
       .map((rec) => `<li>${escapeHtml(rec)}</li>`)
       .join("");
 
+    loadMlAnalysisForResult(result);
     renderIcons();
+  }
+
+  async function loadMlAnalysisForResult(result) {
+    const panel = $("result-ml-panel");
+    const statusChip = $("ml-model-status-chip");
+    const classBadge = $("ml-classification-badge");
+    const body = $("ml-panel-body");
+
+    if (!panel || !body) return;
+
+    if (result.indicator_type !== "url") {
+      panel.classList.add("hidden");
+      return;
+    }
+
+    panel.classList.remove("hidden");
+    statusChip.className = "chip mono";
+    statusChip.textContent = "ANALYZING...";
+    classBadge.classList.add("hidden");
+    body.innerHTML = `<div class="panel-sub">Running local static URL feature extraction via Random Forest ML service...</div>`;
+
+    try {
+      const ml = await apiFetch("/api/ml/predict", {
+        method: "POST",
+        body: JSON.stringify({ url: result.indicator }),
+      });
+
+      if (!ml.available) {
+        statusChip.className = "chip chip-demo mono";
+        statusChip.textContent = "ML UNAVAILABLE";
+        body.innerHTML = `
+          <div class="gaps-box">
+            <strong>Model Status: Unavailable</strong>
+            <p style="margin: 6px 0 0;">${escapeHtml(ml.error || "ML prediction service is currently offline. Existing CVSS and OSINT investigation results remain unaffected.")}</p>
+          </div>
+        `;
+        return;
+      }
+
+      const isMalicious = ml.classification === "Potentially Malicious";
+      statusChip.className = "chip chip-live mono";
+      statusChip.textContent = `READY • v${ml.model_version}`;
+      classBadge.className = `severity-badge ${isMalicious ? "HIGH" : "LOW"}`;
+      classBadge.textContent = ml.classification;
+      classBadge.classList.remove("hidden");
+
+      const probs = ml.probabilities || {};
+      const benignPct = Math.round((probs["Benign"] ?? 0) * 1000) / 10;
+      const malPct = Math.round((probs["Potentially Malicious"] ?? 0) * 1000) / 10;
+      const features = ml.features || {};
+
+      const featureRows = [
+        ["URL Length", features.url_length],
+        ["Hostname Length", features.hostname_length],
+        ["Path Length", features.path_length],
+        ["Dots", features.num_dots],
+        ["Subdomains", features.num_subdomains],
+        ["Hyphens", features.num_hyphens],
+        ["Digits", features.num_digits],
+        ["Special Chars", features.num_special_chars],
+        ["HTTPS Used", features.is_https === 1 ? "Yes (1)" : "No (0)"],
+        ["Query Params", features.query_param_count],
+        ["IP Hostname", features.has_ip_hostname === 1 ? "Yes (1)" : "No (0)"],
+        ["Path Depth", features.path_depth],
+      ];
+
+      body.innerHTML = `
+        <p class="risk-explanation">${escapeHtml(ml.explanation || "")}</p>
+        <div class="breakdown-list">
+          <div class="breakdown-item">
+            <div class="breakdown-top">
+              <span>Potentially Malicious Probability</span>
+              <span class="mono">${malPct}%</span>
+            </div>
+            <div class="breakdown-bar"><div style="width:${Math.min(100, malPct)}%"></div></div>
+          </div>
+          <div class="breakdown-item">
+            <div class="breakdown-top">
+              <span>Benign Probability</span>
+              <span class="mono">${benignPct}%</span>
+            </div>
+            <div class="breakdown-bar"><div style="width:${Math.min(100, benignPct)}%"></div></div>
+          </div>
+        </div>
+        <div class="subblock">
+          <h3>Extracted URL Characteristics (Static Local Analysis)</h3>
+          <div class="report-kv-grid">
+            ${featureRows
+              .map(
+                ([label, val]) => `
+                <div class="kv-box">
+                  <span>${escapeHtml(label)}</span>
+                  <strong class="mono">${escapeHtml(val ?? "N/A")}</strong>
+                </div>
+              `
+              )
+              .join("")}
+          </div>
+        </div>
+        ${
+          Array.isArray(ml.limitations) && ml.limitations.length
+            ? `<div class="gaps-box">
+                <strong>ML Scope &amp; Limitations:</strong>
+                <ul>${ml.limitations.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
+              </div>`
+            : ""
+        }
+      `;
+    } catch (err) {
+      statusChip.className = "chip chip-demo mono";
+      statusChip.textContent = "ML ERROR";
+      body.innerHTML = `
+        <div class="gaps-box">
+          <strong>ML Service Unavailable:</strong> ${escapeHtml(err.message)}. Existing threat intelligence and CVSS risk assessment remain unaffected.
+        </div>
+      `;
+    }
   }
 
   /* ---------------- Threat & Vulnerability Intelligence ---------------- */
