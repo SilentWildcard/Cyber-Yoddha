@@ -13,6 +13,8 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
+from pydantic import BaseModel, Field
 
 from intelligence_service import THREAT_SOURCE_ADAPTERS, IntelligenceService
 from models import (
@@ -371,6 +373,81 @@ async def get_stored_intelligence_feed() -> Dict[str, Any]:
         "threat_findings": threat_findings,
         "vulnerabilities": vulnerabilities,
     }
+
+
+class MLPredictRequest(BaseModel):
+    url: str = Field(..., min_length=3, max_length=2048)
+
+
+def _ml_service_config() -> tuple[str, float]:
+    base_url = os.getenv("ML_SERVICE_URL", "http://127.0.0.1:8001").strip().rstrip("/")
+    raw_timeout = os.getenv("ML_SERVICE_TIMEOUT_SECONDS", "8").strip()
+    try:
+        timeout = max(1.0, min(30.0, float(raw_timeout)))
+    except ValueError:
+        timeout = 8.0
+    return base_url, timeout
+
+
+@app.get("/api/ml/health")
+async def ml_health_check() -> Dict[str, Any]:
+    """Check standalone Random Forest ML microservice availability via httpx."""
+    ml_url, timeout = _ml_service_config()
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(f"{ml_url}/health")
+            resp.raise_for_status()
+            payload = resp.json()
+            return {"available": bool(payload.get("model_loaded", True)), "endpoint": ml_url, **payload}
+    except httpx.TimeoutException:
+        return {"available": False, "status": "unavailable", "endpoint": ml_url, "error": f"ML service timed out after {timeout}s."}
+    except httpx.RequestError as exc:
+        return {"available": False, "status": "unavailable", "endpoint": ml_url, "error": f"ML service unreachable ({type(exc).__name__})."}
+    except (httpx.HTTPStatusError, ValueError) as exc:
+        return {"available": False, "status": "unavailable", "endpoint": ml_url, "error": f"ML service error: {exc}"}
+
+
+@app.post("/api/ml/predict")
+async def ml_predict_url(request: MLPredictRequest) -> Dict[str, Any]:
+    """Forward static URL classification to the standalone ML microservice.
+
+    Kept strictly separate from CyberSentinel's CVSS/evidence risk engine.
+    Degrades gracefully if the ML microservice is offline or times out.
+    """
+    ml_url, timeout = _ml_service_config()
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(f"{ml_url}/predict", json={"url": request.url.strip()})
+            if resp.status_code == 422:
+                detail = resp.json().get("detail", "Invalid URL for ML classification.")
+                raise HTTPException(status_code=422, detail=detail)
+            resp.raise_for_status()
+            data = resp.json()
+            data["available"] = True
+            return data
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        return {
+            "available": False,
+            "model_status": "unavailable",
+            "url": request.url.strip(),
+            "error": f"ML service timed out after {timeout}s. Existing threat investigation and CVSS scoring remain unaffected.",
+        }
+    except httpx.RequestError as exc:
+        return {
+            "available": False,
+            "model_status": "unavailable",
+            "url": request.url.strip(),
+            "error": f"ML service unavailable ({type(exc).__name__}). Start ml_service on port 8001 to enable URL ML classification.",
+        }
+    except (httpx.HTTPStatusError, ValueError) as exc:
+        return {
+            "available": False,
+            "model_status": "unavailable",
+            "url": request.url.strip(),
+            "error": f"ML service returned an error ({exc}).",
+        }
 
 
 if FRONTEND_DIR.exists():
