@@ -28,6 +28,9 @@ __pycache__/
 *.sqlite3
 *.log
 
+# Large raw ML datasets (re-downloaded by train_model.py)
+CyberSentinel/ml_service/data/
+
 # OS & temporary files
 .DS_Store
 Thumbs.db
