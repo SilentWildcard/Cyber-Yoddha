@@ -333,12 +333,12 @@
               <section class="panel hidden" id="result-ml-panel">
                 <div class="panel-header">
                   <div>
-                    <h2>Random Forest URL Classification (ML)</h2>
-                    <p class="panel-sub">Static lexical URL structure analysis &mdash; kept separate from the CVSS &amp; OSINT risk score</p>
+                    <h2>Random Forest URL Classification (ML Prediction)</h2>
+                    <p class="panel-sub">Statistical prediction from static URL structure &mdash; not a definitive security verdict and separate from CVSS/OSINT risk scoring</p>
                   </div>
                   <div class="btn-group">
                     <span class="chip mono" id="ml-model-status-chip">CHECKING...</span>
-                    <span class="severity-badge LOW hidden" id="ml-classification-badge">Benign</span>
+                    <span class="ml-pred-badge hidden" id="ml-classification-badge">ML: Benign</span>
                   </div>
                 </div>
                 <div id="ml-panel-body"></div>
