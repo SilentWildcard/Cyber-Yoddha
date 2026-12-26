@@ -2,24 +2,24 @@
 
 Standalone Python microservice that classifies submitted URLs into **Benign** or **Potentially Malicious** using a trained `scikit-learn` Random Forest Classifier on static URL structural features.
 
-> **Important Scope Note:** This service performs **URL-based statistical classification only** without visiting, resolving, or opening submitted URLs. It does **not** detect live network attacks or inspect webpage payloads, and its output is kept separate from CyberSentinel's CVSS/evidence risk score.
+> **Important Scope Note:** This service performs **URL-based statistical prediction only** without visiting, resolving, or opening submitted URLs. It is **not a definitive security verdict**, does **not** detect live network attacks or inspect webpage payloads, and its output is kept strictly separate from CyberSentinel's CVSS/evidence risk score.
 
 ---
 
 ## 1. Model Architecture
 
-- **Algorithm:** `sklearn.ensemble.RandomForestClassifier`
+- **Algorithm:** `sklearn.ensemble.RandomForestClassifier` (`v1.1.0`)
 - **Hyperparameters:** `n_estimators=150`, `max_depth=24`, `min_samples_leaf=2`, `class_weight="balanced"`, `random_state=42`
 - **Target Classes:**
   - `0` → `Benign`
   - `1` → `Potentially Malicious`
-- **Artifact Format:** Saved via `joblib` (`compress=3`) at `ml_service/model/url_rf_model.joblib` (`41.12 MB`) with reproducible metadata at `ml_service/model/model_metadata.json`.
+- **Artifact Format:** Saved via `joblib` (`compress=3`) at `ml_service/model/url_rf_model.joblib` (`35.47 MB`) with reproducible metadata at `ml_service/model/model_metadata.json` (previous `v1.0.0` backed up under `ml_service/model/backup_v1/`).
 
 ---
 
 ## 2. Dataset Sources & Licences
 
-To avoid single-dataset homepage or scheme overfitting, training combines two publicly available, openly licensed URL datasets using balanced sampling (`max 80,000` per source/class) and full deduplication before splitting:
+Training combines two publicly available, openly licensed URL datasets (filtered to URLs with an explicit `http://` or `https://` scheme, balanced at up to `80,000` per source/class, and deduplicated before splitting):
 
 1. **PhiUSIIL Phishing URL Dataset**
    - **Authors:** Arvind Prasad, Shalini Chandra
@@ -34,45 +34,33 @@ To avoid single-dataset homepage or scheme overfitting, training combines two pu
 
 ## 3. Feature Extraction (`feature_extractor.py`)
 
-Both training (`train_model.py`) and live prediction (`app.py`) invoke the exact same `extract_url_features()` function with **zero network calls**:
+Both training (`train_model.py`) and live prediction (`app.py`) invoke the exact same `normalize_url_input()` and `extract_url_features()` functions with **zero network calls**:
 
-| Feature | Description |
-| --- | --- |
-| `url_length` | Total character length of normalized URL |
-| `hostname_length` | Character length of parsed hostname |
-| `path_length` | Character length of URL path |
-| `num_dots` | Count of `.` characters in URL |
-| `num_subdomains` | Leading hostname labels beyond registered domain + TLD |
-| `num_hyphens` | Count of `-` characters in URL |
-| `num_digits` | Count of numeric digits in URL |
-| `num_special_chars` | Count of non-alphanumeric characters |
-| `is_https` | `1` if `https://`, `0` if `http://` |
-| `query_param_count` | Number of parsed query string parameters |
-| `has_ip_hostname` | `1` if hostname is an IPv4/IPv6 literal, else `0` |
-| `has_at_symbol` | `1` if `@` appears in URL, else `0` |
-| `path_depth` | Number of non-empty path segments |
+- **Canonical Normalization:** Defaults bare domain/path inputs to `https://` (matching `backend/models.py` and `frontend/script.js`) and strips optional leading `www.` on domain hostnames so equivalent apex and `www.` URLs produce identical feature vectors.
+- **13 Static Features (`FEATURE_NAMES`):** `url_length`, `hostname_length`, `path_length`, `num_dots`, `num_subdomains`, `num_hyphens`, `num_digits`, `num_special_chars`, `is_https`, `query_param_count`, `has_ip_hostname`, `has_at_symbol`, `path_depth`.
 
 ---
 
-## 4. Training Procedure & Actual Evaluation Results
+## 4. Training Procedure & Actual Evaluation Results (`v1.1.0`)
 
-1. **Cleaning & Leakage Prevention:** Dropped missing values, filtered invalid URLs via `normalize_url_input()`, harmonized class labels (`0` Benign, `1` Potentially Malicious), sampled up to `80,000` per source/class (`320,000` rows), removed conflicting labels (`0`) and duplicate normalized URLs → **`318,862` unique URLs** (`159,638` Benign, `159,224` Potentially Malicious).
-2. **Stratified Split:** `80%` train (`255,089` URLs) / `20%` held-out test (`63,773` URLs), `stratify=y`, `random_state=42`.
+1. **Cleaning & Leakage Prevention:** Filtered to explicit `http://`/`https://` URLs, removed missing/invalid entries via `normalize_url_input()`, removed conflicting labels (`0`) and duplicate canonical URLs → **`279,675` unique URLs** across **`178,409` unique registered domains** (`122,257` Benign, `157,418` Potentially Malicious).
+2. **Registered-Domain-Grouped Split:** `GroupShuffleSplit(test_size=0.20, random_state=42)` grouped by registered domain → **`221,676` train / `57,999` held-out test URLs** with **`0` registered domain overlap**.
 3. **Imbalance Handling:** `class_weight="balanced"`.
 
-### Observed Held-Out Test Metrics (`model_metadata.json`)
+### Observed Held-Out Test Metrics (`model_metadata.json`, `v1.1.0`)
 
 | Metric | Observed Value |
 | --- | --- |
-| **Accuracy** | `0.9270` (`92.70%`) |
-| **Precision** (`Potentially Malicious`) | `0.9441` (`94.41%`) |
-| **Recall** (`Potentially Malicious`) | `0.9076` (`90.76%`) |
-| **F1-score** (`Potentially Malicious`) | `0.9255` (`92.55%`) |
+| **Accuracy** | `0.9074` (`90.74%`) |
+| **Precision** (`Potentially Malicious`) | `0.9214` (`92.14%`) |
+| **Recall** (`Potentially Malicious`) | `0.9183` (`91.83%`) |
+| **F1-score** (`Potentially Malicious`) | `0.9199` (`91.99%`) |
+| **False-Positive Rate (FPR)** | `0.1075` (`10.75%`) |
 
 **Confusion Matrix** (rows = actual `[Benign, Potentially Malicious]`, cols = predicted):
 ```text
-[[30216,  1712],
- [ 2943, 28902]]
+[[21810,  2628],
+ [ 2742, 30819]]
 ```
 
 ---
@@ -84,7 +72,7 @@ cd CyberSentinel\ml_service
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# Optional: re-download datasets and re-train model
+# Optional: re-train model
 .\.venv\Scripts\python.exe train_model.py
 
 # Start ML microservice on port 8001
@@ -102,7 +90,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8001/health"
 
 ### Direct Prediction (`POST /predict`)
 ```powershell
-$body = @{ url = "https://www.nist.gov/cyberframework" } | ConvertTo-Json
+$body = @{ url = "https://github.com" } | ConvertTo-Json
 Invoke-RestMethod -Uri "http://127.0.0.1:8001/predict" -Method Post -ContentType "application/json" -Body $body
 ```
 
