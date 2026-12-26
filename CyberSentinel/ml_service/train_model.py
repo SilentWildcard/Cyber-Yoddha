@@ -11,21 +11,24 @@ Datasets Combined (Publicly Available, Openly Licensed):
      - License: Apache License 2.0
      - Note: label == 0 -> Benign, label == 1 -> Potentially Malicious
 
-Combining both datasets balances modern HTTPS root URLs (PhiUSIIL) with benign URLs
-containing multi-segment paths (ealvaradob) so the classifier does not overfit on
-single-dataset scheme or homepage artifacts.
-
-All features are extracted strictly from URL strings using feature_extractor.py
-(identical to live inference) with zero network access or webpage fetching.
+Preprocessing & Leakage Prevention:
+  - Filters ealvaradob rows to URLs with an explicit http:// or https:// scheme so
+    schemeless legacy URLs do not introduce artificial scheme shortcuts.
+  - Canonicalizes URLs via normalize_url_input() (stripping optional leading www.).
+  - Deduplicates normalized URLs and removes conflicting labels.
+  - Splits train/test using GroupShuffleSplit grouped by registered domain so
+    related subdomains cannot leak between training and testing sets.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Tuple
+from urllib.parse import urlparse
 
 import httpx
 import joblib
@@ -40,14 +43,14 @@ from sklearn.metrics import (
     precision_score,
     recall_score,
 )
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GroupShuffleSplit
 
 from feature_extractor import FEATURE_NAMES, extract_url_features, features_to_vector, normalize_url_input
 
 
 PHIUSIIL_URL = "https://archive.ics.uci.edu/static/public/967/phiusiil+phishing+url+dataset.zip"
 EALVARADOB_URL = "https://huggingface.co/datasets/ealvaradob/phishing-dataset/resolve/main/urls.json"
-MODEL_VERSION = "1.0.0"
+MODEL_VERSION = "1.1.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -59,6 +62,25 @@ METADATA_PATH = MODEL_DIR / "model_metadata.json"
 
 CLASS_LABELS = {0: "Benign", 1: "Potentially Malicious"}
 MAX_ROWS_PER_SOURCE_CLASS = 80000
+TWO_PART_CCSLD = {"co", "com", "org", "net", "edu", "gov", "ac"}
+
+
+def get_registered_domain(url_or_host: str) -> str:
+    """Extract the registered domain (or IP literal) for domain-grouped splitting."""
+    parsed = urlparse(url_or_host) if "://" in url_or_host else None
+    host = (parsed.hostname if parsed else url_or_host) or ""
+    clean_host = host.strip("[]").lower().strip(".")
+    try:
+        ipaddress.ip_address(clean_host)
+        return clean_host
+    except ValueError:
+        pass
+    parts = [p for p in clean_host.split(".") if p]
+    if len(parts) <= 2:
+        return ".".join(parts)
+    if len(parts[-1]) == 2 and parts[-2] in TWO_PART_CCSLD and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
 
 
 def ensure_datasets_downloaded() -> Tuple[Path, Path]:
@@ -76,11 +98,18 @@ def ensure_datasets_downloaded() -> Tuple[Path, Path]:
     return PHIUSIIL_ZIP, EALVARADOB_JSON
 
 
-def _clean_source_df(urls: pd.Series, targets: pd.Series, source_name: str) -> pd.DataFrame:
+def _clean_source_df(
+    urls: pd.Series,
+    targets: pd.Series,
+    source_name: str,
+    require_explicit_scheme: bool = False,
+) -> pd.DataFrame:
     df = pd.DataFrame({"raw_url": urls, "target": targets}).dropna(subset=["raw_url", "target"]).copy()
     df["raw_url"] = df["raw_url"].astype(str).str.strip()
     df = df[df["raw_url"] != ""]
     df = df[df["target"].isin([0, 1])].copy()
+    if require_explicit_scheme:
+        df = df[df["raw_url"].str.lower().str.startswith(("http://", "https://"))].copy()
 
     norm_list: List[str] = []
     valid_idx: List[int] = []
@@ -112,27 +141,29 @@ def load_and_clean_datasets(phi_zip: Path, ealv_json: Path) -> Tuple[pd.DataFram
         with zf.open(csv_members[0]) as fh:
             phi_raw = pd.read_csv(fh, usecols=["URL", "label"])
     phi_targets = phi_raw["label"].map({1: 0, 0: 1})
-    phi_clean = _clean_source_df(phi_raw["URL"], phi_targets, "PhiUSIIL")
+    phi_clean = _clean_source_df(phi_raw["URL"], phi_targets, "PhiUSIIL", require_explicit_scheme=True)
 
     ealv_raw = pd.read_json(ealv_json)
-    ealv_clean = _clean_source_df(ealv_raw["text"], ealv_raw["label"], "ealvaradob")
+    ealv_clean = _clean_source_df(ealv_raw["text"], ealv_raw["label"], "ealvaradob", require_explicit_scheme=True)
 
     combined = pd.concat([phi_clean, ealv_clean], ignore_index=True)
     raw_combined_rows = int(len(phi_raw) + len(ealv_raw))
     after_valid_rows = int(len(combined))
 
-    # Prevent data leakage: remove conflicting labels and deduplicate normalized URLs
+    # Prevent data leakage: remove conflicting labels and deduplicate canonical URLs
     label_nunique = combined.groupby("normalized_url")["target"].nunique()
     conflicting_urls = set(label_nunique[label_nunique > 1].index)
     if conflicting_urls:
         combined = combined[~combined["normalized_url"].isin(conflicting_urls)]
     combined = combined.drop_duplicates(subset=["normalized_url"], keep="first").reset_index(drop=True)
+    combined["registered_domain"] = combined["normalized_url"].apply(get_registered_domain)
 
     stats = {
         "raw_total_rows": raw_combined_rows,
         "after_source_sampling_and_validation": after_valid_rows,
         "conflicting_urls_removed": len(conflicting_urls),
         "after_deduplication": int(len(combined)),
+        "unique_registered_domains": int(combined["registered_domain"].nunique()),
         "benign_count": int((combined["target"] == 0).sum()),
         "malicious_count": int((combined["target"] == 1).sum()),
     }
@@ -150,15 +181,20 @@ def train_and_evaluate() -> None:
     df, cleaning_stats = load_and_clean_datasets(phi_zip, ealv_json)
     print("Dataset cleaning summary:", json.dumps(cleaning_stats, indent=2))
 
-    # Stratified split on unique deduplicated URLs BEFORE feature extraction (no leakage)
-    train_df, test_df = train_test_split(
-        df,
-        test_size=0.20,
-        random_state=42,
-        stratify=df["target"],
-    )
+    # Registered-domain-grouped split BEFORE feature extraction (zero domain overlap)
+    splitter = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=42)
+    train_idx, test_idx = next(splitter.split(df, df["target"], groups=df["registered_domain"]))
+    train_df = df.iloc[train_idx].reset_index(drop=True)
+    test_df = df.iloc[test_idx].reset_index(drop=True)
 
-    print(f"Extracting URL features for {len(train_df):,} train and {len(test_df):,} test URLs...")
+    domain_overlap = len(set(train_df["registered_domain"]) & set(test_df["registered_domain"]))
+    if domain_overlap != 0:
+        raise RuntimeError(f"Domain leakage detected across train/test split: {domain_overlap} overlapping domains.")
+
+    print(
+        f"Extracting URL features for {len(train_df):,} train and {len(test_df):,} test URLs "
+        f"(registered domain overlap = {domain_overlap})..."
+    )
     X_train = build_feature_matrix(train_df["normalized_url"])
     y_train = train_df["target"].to_numpy(dtype=np.int64)
 
@@ -182,6 +218,8 @@ def train_and_evaluate() -> None:
     recall = float(recall_score(y_test, y_pred, pos_label=1))
     f1 = float(f1_score(y_test, y_pred, pos_label=1))
     cm = confusion_matrix(y_test, y_pred, labels=[0, 1]).tolist()
+    tn, fp, fn, tp = cm[0][0], cm[0][1], cm[1][0], cm[1][1]
+    fpr = float(fp / (fp + tn)) if (fp + tn) > 0 else 0.0
     report_text = classification_report(
         y_test,
         y_pred,
@@ -189,11 +227,12 @@ def train_and_evaluate() -> None:
         digits=4,
     )
 
-    print("\nHeld-out Test Evaluation (20% stratified split):")
+    print("\nHeld-out Test Evaluation (20% registered-domain-grouped split):")
     print(f"  Accuracy : {accuracy:.4f}")
     print(f"  Precision: {precision:.4f} (Potentially Malicious)")
     print(f"  Recall   : {recall:.4f} (Potentially Malicious)")
     print(f"  F1-score : {f1:.4f} (Potentially Malicious)")
+    print(f"  FPR      : {fpr:.4f}")
     print(f"  Confusion Matrix [rows=actual (Benign, Malicious), cols=predicted]: {cm}")
     print("\nClassification Report:\n" + report_text)
 
@@ -221,6 +260,7 @@ def train_and_evaluate() -> None:
         "trained_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "dataset": {
             "name": "PhiUSIIL (UCI 967, CC BY 4.0) + ealvaradob/phishing-dataset (Apache-2.0)",
+            "license": "CC BY 4.0 (PhiUSIIL) + Apache-2.0 (ealvaradob/phishing-dataset)",
             "sources": [
                 {
                     "name": "PhiUSIIL Phishing URL Dataset",
@@ -234,6 +274,8 @@ def train_and_evaluate() -> None:
                 },
             ],
             **cleaning_stats,
+            "split_strategy": "GroupShuffleSplit (test_size=0.20, grouped by registered_domain)",
+            "registered_domain_overlap": domain_overlap,
             "train_samples": int(len(train_df)),
             "test_samples": int(len(test_df)),
         },
@@ -252,6 +294,7 @@ def train_and_evaluate() -> None:
             "precision": round(precision, 4),
             "recall": round(recall, 4),
             "f1_score": round(f1, 4),
+            "false_positive_rate": round(fpr, 4),
             "confusion_matrix": {
                 "labels": ["Benign", "Potentially Malicious"],
                 "matrix": cm,
