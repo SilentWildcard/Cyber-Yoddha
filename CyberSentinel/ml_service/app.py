@@ -132,6 +132,11 @@ async def health() -> Dict[str, Any]:
     if not MODEL_STATE["loaded"]:
         load_model_artifact()
     metadata = MODEL_STATE.get("metadata") or {}
+    dataset_meta = metadata.get("dataset") or {}
+    sources_list = dataset_meta.get("sources") or []
+    license_str = dataset_meta.get("license") or ", ".join(
+        str(s.get("license")) for s in sources_list if s.get("license")
+    ) or None
     return {
         "status": "healthy" if MODEL_STATE["loaded"] else "degraded",
         "service": "CyberSentinel ML URL Classifier",
@@ -140,8 +145,9 @@ async def health() -> Dict[str, Any]:
         "feature_names": FEATURE_NAMES,
         "evaluation_metrics": metadata.get("evaluation_metrics"),
         "dataset": {
-            "name": (metadata.get("dataset") or {}).get("name"),
-            "license": (metadata.get("dataset") or {}).get("license"),
+            "name": dataset_meta.get("name"),
+            "license": license_str,
+            "sources": sources_list,
         },
         "error": MODEL_STATE["error"],
     }
@@ -187,8 +193,8 @@ async def predict(request: PredictRequest) -> PredictResponse:
         features=features,
         explanation=_build_explanation(classification, probabilities, features),
         limitations=[
-            "Performs static URL lexical/structural statistical classification only; does not inspect live webpage content or detect active network attacks.",
-            "Trained on the PhiUSIIL Phishing URL Dataset; unseen URL shorteners, compromised legitimate domains, or adversarial URLs may be misclassified.",
-            "Kept independent from CyberSentinel's CVSS/evidence risk score and should not be treated as sole proof of safety or compromise.",
+            "Statistical prediction based on static URL lexical/structural features only — not a definitive security verdict and does not inspect live webpage content or detect active network attacks.",
+            "Trained on combined public URL corpora: PhiUSIIL Phishing URL Dataset (CC BY 4.0) and ealvaradob/phishing-dataset (Apache-2.0); unseen legitimate URLs with atypical paths, URL shorteners, or compromised trusted domains may be misclassified.",
+            "Kept independent from CyberSentinel's CVSS and evidence-based risk score and must not be treated as sole proof of safety or compromise.",
         ],
     )
