@@ -10,7 +10,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from typing import Dict, List
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 
 FEATURE_NAMES: List[str] = [
@@ -33,7 +33,12 @@ SPECIAL_CHAR_PATTERN = re.compile(r"[^a-zA-Z0-9]")
 
 
 def normalize_url_input(raw_url: str) -> str:
-    """Validate and normalize a URL string for structural analysis."""
+    """Validate and canonically normalize a URL string for structural analysis.
+
+    - Defaults schemeless domain/path strings to https:// (matching backend/models.py and frontend/script.js).
+    - Strips optional leading 'www.' on domain hostnames so equivalent apex and www URLs
+      (e.g. https://example.com and https://www.example.com) produce identical features.
+    """
     cleaned = raw_url.strip()
     if not cleaned:
         raise ValueError("URL cannot be empty.")
@@ -43,10 +48,9 @@ def normalize_url_input(raw_url: str) -> str:
         raise ValueError("URL exceeds maximum allowed length (2048 characters).")
 
     if not cleaned.lower().startswith(("http://", "https://")):
-        # Allow bare domain/path URLs by defaulting scheme to http:// without fabricating TLS
         if "://" in cleaned:
             raise ValueError("Only http:// and https:// URLs are supported.")
-        cleaned = f"http://{cleaned}"
+        cleaned = f"https://{cleaned}"
 
     try:
         parsed = urlparse(cleaned)
@@ -60,7 +64,15 @@ def normalize_url_input(raw_url: str) -> str:
         raise ValueError("Invalid URL hostname.") from exc
     if not hostname:
         raise ValueError("URL must contain a valid hostname.")
-    return cleaned
+
+    norm_host = hostname.lower()
+    is_ip = _is_ip_hostname(norm_host) == 1
+    if not is_ip and norm_host.startswith("www.") and norm_host.count(".") >= 2:
+        norm_host = norm_host[4:]
+
+    formatted_host = f"[{norm_host}]" if ":" in norm_host and not norm_host.startswith("[") else norm_host
+    netloc = f"{formatted_host}:{parsed.port}" if parsed.port else formatted_host
+    return urlunparse((parsed.scheme.lower(), netloc, parsed.path or "", parsed.params, parsed.query, ""))
 
 
 def _is_ip_hostname(hostname: str) -> int:
