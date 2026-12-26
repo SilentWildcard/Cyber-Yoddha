@@ -1,0 +1,90 @@
+{
+  "model_name": "RandomForestClassifier (Scikit-learn)",
+  "model_version": "1.0.0",
+  "trained_at": "2026-12-25T11:03:21Z",
+  "dataset": {
+    "name": "PhiUSIIL (UCI 967, CC BY 4.0) + ealvaradob/phishing-dataset (Apache-2.0)",
+    "sources": [
+      {
+        "name": "PhiUSIIL Phishing URL Dataset",
+        "url": "https://archive.ics.uci.edu/static/public/967/phiusiil+phishing+url+dataset.zip",
+        "license": "CC BY 4.0"
+      },
+      {
+        "name": "ealvaradob/phishing-dataset (urls.json)",
+        "url": "https://huggingface.co/datasets/ealvaradob/phishing-dataset/resolve/main/urls.json",
+        "license": "Apache-2.0"
+      }
+    ],
+    "raw_total_rows": 1071492,
+    "after_source_sampling_and_validation": 320000,
+    "conflicting_urls_removed": 0,
+    "after_deduplication": 318862,
+    "benign_count": 159638,
+    "malicious_count": 159224,
+    "train_samples": 255089,
+    "test_samples": 63773
+  },
+  "hyperparameters": {
+    "n_estimators": 150,
+    "max_depth": 24,
+    "min_samples_leaf": 2,
+    "class_weight": "balanced",
+    "random_state": 42
+  },
+  "feature_names": [
+    "url_length",
+    "hostname_length",
+    "path_length",
+    "num_dots",
+    "num_subdomains",
+    "num_hyphens",
+    "num_digits",
+    "num_special_chars",
+    "is_https",
+    "query_param_count",
+    "has_ip_hostname",
+    "has_at_symbol",
+    "path_depth"
+  ],
+  "feature_importances": {
+    "is_https": 0.2059,
+    "path_length": 0.205,
+    "num_special_chars": 0.1054,
+    "hostname_length": 0.0968,
+    "num_digits": 0.0886,
+    "url_length": 0.0754,
+    "path_depth": 0.0648,
+    "num_dots": 0.0558,
+    "num_subdomains": 0.0488,
+    "num_hyphens": 0.0392,
+    "query_param_count": 0.0095,
+    "has_ip_hostname": 0.0025,
+    "has_at_symbol": 0.0024
+  },
+  "evaluation_metrics": {
+    "positive_class": "Potentially Malicious",
+    "accuracy": 0.927,
+    "precision": 0.9441,
+    "recall": 0.9076,
+    "f1_score": 0.9255,
+    "confusion_matrix": {
+      "labels": [
+        "Benign",
+        "Potentially Malicious"
+      ],
+      "matrix": [
+        [
+          30216,
+          1712
+        ],
+        [
+          2943,
+          28902
+        ]
+      ]
+    }
+  },
+  "artifact_path": "url_rf_model.joblib",
+  "artifact_size_mb": 41.12
+}
