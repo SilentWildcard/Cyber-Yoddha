@@ -1554,8 +1554,8 @@
       const isMalicious = ml.classification === "Potentially Malicious";
       statusChip.className = "chip chip-live mono";
       statusChip.textContent = `READY • v${ml.model_version}`;
-      classBadge.className = `severity-badge ${isMalicious ? "HIGH" : "LOW"}`;
-      classBadge.textContent = ml.classification;
+      classBadge.className = `ml-pred-badge ${isMalicious ? "ml-flagged" : "ml-benign"}`;
+      classBadge.textContent = `ML Prediction: ${ml.classification}`;
       classBadge.classList.remove("hidden");
 
       const probs = ml.probabilities || {};
@@ -1579,6 +1579,9 @@
       ];
 
       body.innerHTML = `
+        <div class="ml-disclaimer">
+          <strong>Statistical ML Prediction Only:</strong> This Random Forest output evaluates static URL structure and is <strong>not</strong> a definitive security verdict or severity rating. It remains independent of the CVSS &amp; OSINT Risk Assessment above.
+        </div>
         <p class="risk-explanation">${escapeHtml(ml.explanation || "")}</p>
         <div class="breakdown-list">
           <div class="breakdown-item">
