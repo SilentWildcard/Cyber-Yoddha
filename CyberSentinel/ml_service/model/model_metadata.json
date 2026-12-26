@@ -1,9 +1,10 @@
 {
   "model_name": "RandomForestClassifier (Scikit-learn)",
-  "model_version": "1.0.0",
-  "trained_at": "2026-12-25T11:03:21Z",
+  "model_version": "1.1.0",
+  "trained_at": "2026-12-26T06:44:18Z",
   "dataset": {
     "name": "PhiUSIIL (UCI 967, CC BY 4.0) + ealvaradob/phishing-dataset (Apache-2.0)",
+    "license": "CC BY 4.0 (PhiUSIIL) + Apache-2.0 (ealvaradob/phishing-dataset)",
     "sources": [
       {
         "name": "PhiUSIIL Phishing URL Dataset",
@@ -17,13 +18,16 @@
       }
     ],
     "raw_total_rows": 1071492,
-    "after_source_sampling_and_validation": 320000,
+    "after_source_sampling_and_validation": 292035,
     "conflicting_urls_removed": 0,
-    "after_deduplication": 318862,
-    "benign_count": 159638,
-    "malicious_count": 159224,
-    "train_samples": 255089,
-    "test_samples": 63773
+    "after_deduplication": 279675,
+    "unique_registered_domains": 178409,
+    "benign_count": 122257,
+    "malicious_count": 157418,
+    "split_strategy": "GroupShuffleSplit (test_size=0.20, grouped by registered_domain)",
+    "registered_domain_overlap": 0,
+    "train_samples": 221676,
+    "test_samples": 57999
   },
   "hyperparameters": {
     "n_estimators": 150,
@@ -48,26 +52,27 @@
     "path_depth"
   ],
   "feature_importances": {
-    "is_https": 0.2059,
-    "path_length": 0.205,
-    "num_special_chars": 0.1054,
-    "hostname_length": 0.0968,
-    "num_digits": 0.0886,
-    "url_length": 0.0754,
-    "path_depth": 0.0648,
-    "num_dots": 0.0558,
-    "num_subdomains": 0.0488,
-    "num_hyphens": 0.0392,
-    "query_param_count": 0.0095,
-    "has_ip_hostname": 0.0025,
-    "has_at_symbol": 0.0024
+    "is_https": 0.2299,
+    "path_length": 0.1549,
+    "num_special_chars": 0.1082,
+    "hostname_length": 0.0946,
+    "num_dots": 0.084,
+    "num_digits": 0.078,
+    "num_subdomains": 0.0744,
+    "url_length": 0.072,
+    "num_hyphens": 0.045,
+    "path_depth": 0.0446,
+    "query_param_count": 0.0114,
+    "has_at_symbol": 0.0018,
+    "has_ip_hostname": 0.0012
   },
   "evaluation_metrics": {
     "positive_class": "Potentially Malicious",
-    "accuracy": 0.927,
-    "precision": 0.9441,
-    "recall": 0.9076,
-    "f1_score": 0.9255,
+    "accuracy": 0.9074,
+    "precision": 0.9214,
+    "recall": 0.9183,
+    "f1_score": 0.9199,
+    "false_positive_rate": 0.1075,
     "confusion_matrix": {
       "labels": [
         "Benign",
@@ -75,16 +80,16 @@
       ],
       "matrix": [
         [
-          30216,
-          1712
+          21810,
+          2628
         ],
         [
-          2943,
-          28902
+          2742,
+          30819
         ]
       ]
     }
   },
   "artifact_path": "url_rf_model.joblib",
-  "artifact_size_mb": 41.12
+  "artifact_size_mb": 35.47
 }
